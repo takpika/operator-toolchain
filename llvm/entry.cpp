@@ -4,6 +4,7 @@
 #include "llvm/Support/LLVMDriver.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Program.h"
+#include "llvm/Support/Timer.h"
 #include "llvm/Support/raw_ostream.h"
 #include <pthread.h>
 #include <stdio.h>
@@ -58,9 +59,11 @@ int runChild(llvm::StringRef Program, llvm::ArrayRef<llvm::StringRef> Args, std:
   return -1;
 }
 
-void finish(void *) {
+void finish(void *Timers) {
   llvm::outs().flush();
   llvm::errs().flush();
+  // Groups the run left in the timer list (on a stack a failed cc1 jumped out of) are dropped (see patch.py).
+  llvm::TimerGroup::restoreList(Timers);
   pthread_mutex_unlock(&Lock);
 }
 
@@ -73,7 +76,7 @@ template <typename F> int run(F Tool) {
   int Previous = 0;
   pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &Previous);
   pthread_mutex_lock(&Lock);
-  pthread_cleanup_push(finish, nullptr);
+  pthread_cleanup_push(finish, llvm::TimerGroup::listHead());
   llvm::setStandardFDs(descriptor(thread_stdin, 0), descriptor(thread_stdout, 1), descriptor(thread_stderr, 2));
   llvm::sys::setExecuteHook(runChild);
   Result = Tool();

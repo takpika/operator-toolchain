@@ -303,9 +303,9 @@ func (s *shell) execMiddleware(next interp.ExecHandlerFunc) interp.ExecHandlerFu
 			args = append([]string{"operator-sh"}, args[1:]...)
 		} else if module := webAssemblyFile(program, hc); module != "" {
 			args = append([]string{"wasm", module}, args[1:]...)
-		} else if script := shellScript(program, hc); script != "" {
-			// A shell script runs in a new interpreter (as `sh script`), there being no exec.
-			args = append([]string{"operator-sh", script}, args[1:]...)
+		} else if runner, script := scriptRunner(program, hc); script != "" {
+			// A script runs in a new interpreter (as `sh script` or `python3 script`), there being no exec.
+			args = append([]string{runner, script}, args[1:]...)
 		} else if !strings.Contains(program, "/") && C.operator_sh_executable(cString(program)) == 0 {
 			fmt.Fprintf(hc.Stderr, "%s: %s: command not found\n", s.name, program)
 			return interp.ExitStatus(127)
@@ -470,42 +470,87 @@ func webAssemblyFile(program string, hc interp.HandlerContext) string {
 	return ""
 }
 
-/// A file named by path that is a shell script: `#!` naming sh, bash or dash, or text without `#!`.
-func shellScript(program string, hc interp.HandlerContext) string {
-	if !strings.Contains(program, "/") {
-		return ""
+/// The interpreter for a script a program names, and the script: a path, or a name on PATH that is not an ios_system
+/// command (a script in ~/.local/bin, or a command pip installed). Shell scripts (`#!` naming sh, bash or dash, or text
+/// without `#!`) run in operator-sh; Python scripts (`#!` naming python, or the app's own executable, which pip writes
+/// there, Python being the app's) in python3. Anything else is left to ios_system.
+func scriptRunner(program string, hc interp.HandlerContext) (string, string) {
+	var candidates []string
+	if strings.Contains(program, "/") {
+		candidates = []string{absolute(program, hc)}
+	} else if C.operator_sh_executable(cString(program)) == 0 {
+		for _, dir := range filepath.SplitList(hc.Env.Get("PATH").String()) {
+			candidates = append(candidates, filepath.Join(dir, program))
+		}
 	}
-	path := absolute(program, hc)
+	for _, path := range candidates {
+		info, err := os.Stat(path)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		// A name on PATH must be executable, as a shell would require; a path is run as asked.
+		if !strings.Contains(program, "/") && info.Mode()&0o111 == 0 {
+			continue
+		}
+		if runner := interpreterOf(path); runner != "" {
+			return runner, path
+		}
+	}
+	return "", ""
+}
+
+/// The interpreter a script's first line asks for, among the ones the app has ("" for none or not a script).
+func interpreterOf(path string) string {
 	file, err := os.Open(path)
 	if err != nil {
 		return ""
 	}
 	defer file.Close()
-	head := make([]byte, 128)
+	head := make([]byte, 256)
 	n, _ := file.Read(head)
 	head = head[:n]
-	if bytes.HasPrefix(head, []byte("#!")) {
-		line := string(head[2:])
-		if end := strings.IndexByte(line, '\n'); end >= 0 {
-			line = line[:end]
-		}
-		fields := strings.Fields(line)
-		if len(fields) == 0 {
-			return ""
-		}
-		interpreter := filepath.Base(fields[0])
-		if interpreter == "env" && len(fields) > 1 {
-			interpreter = fields[1]
-		}
-		if interpreter == "sh" || interpreter == "bash" || interpreter == "dash" {
-			return path
+	if !bytes.HasPrefix(head, []byte("#!")) {
+		if n > 0 && !bytes.ContainsRune(head, 0) {
+			return "operator-sh"
 		}
 		return ""
 	}
-	if n > 0 && !bytes.ContainsRune(head, 0) {
-		return path
+	line := string(head[2:])
+	if end := strings.IndexByte(line, '\n'); end >= 0 {
+		line = line[:end]
+	}
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return ""
+	}
+	interpreter := fields[0]
+	if filepath.Base(interpreter) == "env" {
+		interpreter = ""
+		for _, field := range fields[1:] {
+			if !strings.HasPrefix(field, "-") && !strings.Contains(field, "=") {
+				interpreter = field
+				break
+			}
+		}
+	}
+	switch name := filepath.Base(interpreter); {
+	case name == "sh" || name == "bash" || name == "dash":
+		return "operator-sh"
+	case strings.HasPrefix(name, "python") || isAppExecutable(interpreter):
+		return "python3"
 	}
 	return ""
+}
+
+/// Whether a path is the app's executable: this one, or the same app's from before an update (pip wrote the path then,
+/// and an update moves the app).
+func isAppExecutable(path string) bool {
+	self, err := os.Executable()
+	if err != nil || !strings.Contains(path, ".app/") {
+		return false
+	}
+	trim := func(p string) string { return strings.TrimPrefix(p, "/private") }
+	return trim(path) == trim(self) || filepath.Base(path) == filepath.Base(self)
 }
 
 func absolute(path string, hc interp.HandlerContext) string {

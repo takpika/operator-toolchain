@@ -116,7 +116,18 @@ int operator_sh_exec(char **argv, char **environment, const char *directory, int
         if (!now || strcmp(now, equals + 1) != 0) ios_setenv(*variable, equals + 1, 1);
         *equals = '=';
     }
+    // ios_system returns without waiting for the command (this file waits below) and then flushes this thread's
+    // streams, which are the command's: a command reading its input (head, waiting for the stage before it) or
+    // writing to a full pipe holds that stream's lock, so the flush waited on it while `starting` was held, and the
+    // stage before could never start (configure's `$cc --version | head -n1` hung so). Holding the locks here until
+    // ios_system has returned lets its flushes through; the command reads and writes once they are released.
+    flockfile(in);
+    flockfile(out);
+    if (err != out) flockfile(err);
     ios_system(line);
+    if (err != out) funlockfile(err);
+    funlockfile(out);
+    funlockfile(in);
     pthread_mutex_unlock(&starting);
     // ios_system can return before the command ends: wait for it (sleeping, not spinning), stopping it when asked.
     // A pid never started (ios_system could not run it) is released after 2 seconds. A command asked to stop gets a
