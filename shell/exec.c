@@ -94,7 +94,13 @@ int operator_sh_exec(char **argv, char **environment, const char *directory, int
     }
     FILE *in = fdopen(dup(input), "r"), *out = fdopen(dup(output), "w");
     FILE *err = errors == output ? out : fdopen(dup(errors), "w");
-    if (!in || !out || !err) { free(line); return 126; }
+    // The session's streams (what commands it starts get when their thread has none) are other FILEs on the same
+    // descriptors: the stages of a pipeline share the session, and a command ending looks at the session's streams
+    // (fileno locks them) while the next stage may hold its own input's lock, reading, until that command's output
+    // closes (`… | tr … | sed …` hung so).
+    FILE *sessionIn = fdopen(dup(input), "r"), *sessionOut = fdopen(dup(output), "w");
+    FILE *sessionErr = errors == output ? sessionOut : fdopen(dup(errors), "w");
+    if (!in || !out || !err || !sessionIn || !sessionOut || !sessionErr) { free(line); return 126; }
     // The stages of a pipeline start at the same time, on threads of their own; ios_system's session (its streams,
     // directory, current pid) is shared, so one command starts at a time.
     static pthread_mutex_t starting = PTHREAD_MUTEX_INITIALIZER;
@@ -102,7 +108,7 @@ int operator_sh_exec(char **argv, char **environment, const char *directory, int
     ios_switchSession(context);
     set_directory(directory);
     thread_context = (void *)context;
-    ios_setStreams(in, out, err);
+    ios_setStreams(sessionIn, sessionOut, sessionErr);
     thread_stdin = in;
     thread_stdout = out;
     thread_stderr = err;
@@ -156,6 +162,9 @@ int operator_sh_exec(char **argv, char **environment, const char *directory, int
     fclose(in);
     fclose(out);
     if (err != out) fclose(err);
+    fclose(sessionIn);
+    fclose(sessionOut);
+    if (sessionErr != sessionOut) fclose(sessionErr);
     free(line);
     return code;
 }
