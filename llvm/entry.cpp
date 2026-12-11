@@ -158,11 +158,40 @@ __attribute__((visibility("default"))) int operator_clang_main(int Argc, char **
     return 78;
   }
   std::vector<std::string> Extra;
-  // Programs are WASI 0.3 components (the sysroot is wasm32-wasip3).
+  // Another target named outright (`--target=arm64-apple-ios -isysroot SDK`, as `objc cheaders` reads an SDK's
+  // headers) gets clang as it is, with only its own headers: nothing of the WebAssembly setup below.
+  for (int I = 1; I < Argc; ++I) {
+    const char *Target = !strncmp(Argv[I], "--target=", 9) ? Argv[I] + 9 : (!strcmp(Argv[I], "-target") && I + 1 < Argc) ? Argv[I + 1] : nullptr;
+    if (Target && !strstr(Target, "wasm")) {
+      std::string Resource = "-resource-dir=" + Root + "/lib/clang/" CLANG_MAJOR;
+      return run([&] {
+        std::vector<char *> Args{Argv[0]};
+        if (!hasOption(Argc, Argv, "-resource-dir"))
+          Args.push_back(Resource.data());
+        for (int J = 1; J < Argc; ++J)
+          Args.push_back(Argv[J]);
+        Args.push_back(nullptr);
+        return clang_main(int(Args.size() - 1), Args.data(), {Args[0], nullptr, false});
+      });
+    }
+  }
+  // Programs are WASI 0.3 components (the sysroot is wasm32-wasip3). One that uses threads (-pthread) is a WASI 0.1
+  // core module for wasm32-wasip1-threads instead, static, on a shared memory the app gives it: WASI 0.3 has no
+  // threads that run in parallel, and the app runs each of its threads in a worker of its own.
+  bool Threads = hasArgument(Argc, Argv, "-pthread") || hasArgument(Argc, Argv, "-pthreads") ||
+                 hasOption(Argc, Argv, "--target=wasm32-wasip1-threads") || hasOption(Argc, Argv, "--target=wasm32-wasi-threads");
   if (!hasOption(Argc, Argv, "--target") && !hasOption(Argc, Argv, "-target"))
-    Extra.push_back("--target=wasm32-wasip3");
+    Extra.push_back(Threads ? "--target=wasm32-wasip1-threads" : "--target=wasm32-wasip3");
   if (!hasOption(Argc, Argv, "--sysroot"))
     Extra.push_back("--sysroot=" + Root + "/wasi-sysroot");
+  // Objective-C reaches iOS's own classes: GNUstep's 1.9 ABI (a message looks its method up, then calls it with the
+  // declared types), headers that `objc headers` makes from the device's iOS in ~/.local/include/objc, and
+  // liboperator-objc (objc/runtime.c), which sends each message to the app.
+  if (!Threads) {
+    if (!hasOption(Argc, Argv, "-fobjc-runtime"))
+      Extra.push_back("-fobjc-runtime=gnustep-1.9");
+    Extra.push_back("-isystem" + std::string(HomeVariable ? HomeVariable : "") + "/.local/include/objc");
+  }
   if (!hasOption(Argc, Argv, "-resource-dir"))
     Extra.push_back("-resource-dir=" + Root + "/lib/clang/" CLANG_MAJOR);
   for (const char *Flag : {"-D_WASI_EMULATED_SIGNAL", "-D_WASI_EMULATED_MMAN", "-D_WASI_EMULATED_PROCESS_CLOCKS",
@@ -194,10 +223,26 @@ __attribute__((visibility("default"))) int operator_clang_main(int Argc, char **
                  !hasArgument(Argc, Argv, "-static") && !hasArgument(Argc, Argv, "-nostartfiles") &&
                  !hasArgument(Argc, Argv, "-nostdlib") && !hasOption(Argc, Argv, "-mexec-model=reactor") &&
                  !hasArgument(Argc, Argv, "-Wl,--no-entry");
-  if (Program && (!Exceptions || linksDynamically(Argc, Argv)))
+  // An undefined function declared without its parameters (`char isatty();`, as configure scripts check for
+  // functions) links against a shared library's definition as it does against a static one, instead of failing on the
+  // signature: a check would otherwise find nothing in libc. A program that really calls it the wrong way fails when
+  // the app links it at start, as the static stub traps when called.
+  if (Program && !Threads && (!Exceptions || linksDynamically(Argc, Argv)))
     for (const char *Flag : {"-Wl,-pie", "-Wl,-Bdynamic", "-Wl,--import-memory", "-Wl,--export-dynamic",
-                             "-Wl,--skip-wit-component"})
+                             "-Wl,--skip-wit-component", "-Wl,--no-shlib-sigcheck"})
       Extra.push_back(Flag);
+  // A program with threads imports its memory (the app makes it shared, for every thread's worker) and says how far
+  // it may grow, which a shared memory must.
+  if (Links && Threads) {
+    Extra.push_back("-Wl,--import-memory");
+    Extra.push_back("-Wl,--export-memory");
+    bool MaxGiven = false;
+    for (int I = 1; I < Argc; ++I)
+      if (strstr(Argv[I], "--max-memory"))
+        MaxGiven = true;
+    if (!MaxGiven)
+      Extra.push_back("-Wl,--max-memory=1073741824");
+  }
   // wasi-sdk's libraries use the standard (exnref) exception instructions; one module cannot mix them with the
   // legacy ones clang emits by default. setjmp/longjmp use the same mechanism.
   for (const char *Flag : {"-mllvm", "-wasm-use-legacy-eh=false", "-mllvm", "-wasm-enable-sjlj"})
@@ -206,6 +251,11 @@ __attribute__((visibility("default"))) int operator_clang_main(int Argc, char **
   for (const char *Library : {"-lwasi-emulated-signal", "-lwasi-emulated-mman", "-lwasi-emulated-process-clocks"})
     Libraries.push_back(Library);
   Libraries.push_back("-lsetjmp");
+  if (!Threads)
+    Libraries.push_back("-loperator-objc");
+  // Temporary files for programs with threads, which wasi-sdk's libc for them leaves out (threads-extras.c).
+  if (Threads)
+    Libraries.push_back("-loperator-threads");
   if (Exceptions)
     Libraries.push_back("-lunwind");
   return run([&] {

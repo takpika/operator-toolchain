@@ -36,6 +36,10 @@ the simulator, and writes the assets and `SHA256SUMS` to `dist/`.
   object can go into a shared library (`-shared`). A program uses libc as a shared library unless it says `-static` (or uses C++ exceptions, which the
   sysroot's shared libc++ lacks): it is left as a position-independent core module with `dylink.0` instead of a
   component, and the app links it with its libraries when it starts.
+- With `-pthread`, `llvm/entry.cpp` builds for `wasm32-wasip1-threads` instead: a static WASI 0.1 core module on a
+  shared memory it imports, with wasi-sdk's own libraries for that target (in `clang-data`, with headers that are the
+  same as wasm32-wasip3's as links to them) and `llvm/threads-extras.c` for the temporary files that libc leaves out.
+  The app runs each of its threads in a worker of its own. Such a program has wasi-sdk's libc, not the app kernel's.
 - `llvm/libc/` is wasi-libc as this project builds it, in place of wasi-sdk's: the working directory, paths as written,
   exit codes, process identity, permissions, locks, commands (`system`, `popen`, `exec`), sockets and names are the app's
   kernel's (`system.wit`), through an `operator:system` import.
