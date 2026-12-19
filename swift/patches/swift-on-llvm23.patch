@@ -1,0 +1,2440 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a08fc207..3d8fbe50 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -1687,6 +1687,11 @@ endif()
+ 
+ # Add all of the subdirectories, where we actually do work.
+ add_subdirectory(include)
++# Built on upstream LLVM: what Swift's LLVM adds, from the shim next to the
++# shim headers.
++if(SWIFT_LLVM23_SHIM_DIR)
++  add_subdirectory("${SWIFT_LLVM23_SHIM_DIR}/../lib" llvm23-shim)
++endif()
+ if(SWIFT_INCLUDE_TOOLS)
+   add_subdirectory(lib)
+ endif()
+diff --git a/SwiftCompilerSources/CMakeLists.txt b/SwiftCompilerSources/CMakeLists.txt
+index 7232554e..8c58acf6 100644
+--- a/SwiftCompilerSources/CMakeLists.txt
++++ b/SwiftCompilerSources/CMakeLists.txt
+@@ -155,6 +155,14 @@ function(add_swift_compiler_modules_library name)
+     list(APPEND swift_compile_options "-Xcc" "-DPURE_BRIDGING_MODE")
+   endif()
+ 
++  # Built on an LLVM without Swift's additions: the shim headers. (Not the
++  # prefix header the C++ sources are forced to read: in the module builds of
++  # the C++ interop it makes clang build LLVM modules out of context.)
++  if(SWIFT_LLVM23_SHIM_DIR)
++    list(APPEND swift_compile_options
++      "-Xcc" "-I" "-Xcc" "${SWIFT_LLVM23_SHIM_DIR}")
++  endif()
++
+   # LLVM_VERSION_MAJOR for Swift sources in the compiler, should they ever
+   # need it.
+   foreach(condition ${SWIFT_LLVM_VERSION_MAJOR_CONDITIONS})
+diff --git a/cmake/modules/AddPureSwift.cmake b/cmake/modules/AddPureSwift.cmake
+index de585204..dc4b6c1c 100644
+--- a/cmake/modules/AddPureSwift.cmake
++++ b/cmake/modules/AddPureSwift.cmake
+@@ -169,6 +169,13 @@ function(_set_swift_cxx_interop_options name)
+     "SHELL:-Xcc -UIBOutlet -Xcc -UIBAction -Xcc -UIBInspectable"
+   )
+ 
++  # Built on an LLVM without Swift's additions: the shim headers, as for
++  # SwiftCompilerSources.
++  if(SWIFT_LLVM23_SHIM_DIR)
++    target_compile_options(${name} PRIVATE
++      "SHELL:-Xcc -I -Xcc \"${SWIFT_LLVM23_SHIM_DIR}\"")
++  endif()
++
+   if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+     target_compile_options(${name} PRIVATE
+       # Make 'offsetof()' a const value.
+diff --git a/include/swift/AST/ModuleDependencies.h b/include/swift/AST/ModuleDependencies.h
+index b814153c..5b5a8415 100644
+--- a/include/swift/AST/ModuleDependencies.h
++++ b/include/swift/AST/ModuleDependencies.h
+@@ -1131,14 +1131,13 @@ public:
+   /// The CAS the Clang dependency scanning service was created with, or null if
+   /// it has not been created yet or does not use caching.
+   std::shared_ptr<llvm::cas::ObjectStore> getCAS() const {
+-    return ClangScanningService ? ClangScanningService->getCAS() : nullptr;
++    return nullptr; // clang 23 scans without a CAS.
+   }
+ 
+   /// The action cache the Clang dependency scanning service was created with,
+   /// or null if it has not been created yet or does not use caching.
+   std::shared_ptr<llvm::cas::ActionCache> getActionCache() const {
+-    return ClangScanningService ? ClangScanningService->getActionCache()
+-                                : nullptr;
++    return nullptr; // clang 23 scans without a CAS.
+   }
+ 
+   /// Allocate string inside ScanningService.
+diff --git a/include/swift/Basic/Program.h b/include/swift/Basic/Program.h
+index bfe2f93e..c8a722f8 100644
+--- a/include/swift/Basic/Program.h
++++ b/include/swift/Basic/Program.h
+@@ -18,6 +18,17 @@
+ #include "llvm/Support/ErrorOr.h"
+ #include "llvm/Support/Program.h"
+ #include <optional>
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
++
++/// The compiler runs inside an iOS app, which cannot start processes: the programs it would start (frontend jobs,
++/// the linker) run in-process, one at a time, through llvm::sys::ExecuteAndWait's execute hook, which the app sets.
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++#define SWIFT_JOBS_IN_PROCESS 1
++#else
++#define SWIFT_JOBS_IN_PROCESS 0
++#endif
+ 
+ namespace swift {
+ 
+diff --git a/include/swift/ClangImporter/SwiftAbstractBasicReader.h b/include/swift/ClangImporter/SwiftAbstractBasicReader.h
+index 3a6f2931..aca13d30 100644
+--- a/include/swift/ClangImporter/SwiftAbstractBasicReader.h
++++ b/include/swift/ClangImporter/SwiftAbstractBasicReader.h
+@@ -69,9 +69,11 @@ public:
+         unsigned(asImpl().readUInt64()));
+   }
+ 
++#if SWIFT_LLVM_FORK // clang 23 has no DynAllocKind
+   clang::DynAllocKind readDynAllocKind() {
+     return clang::DynAllocKind(asImpl().readUInt64());
+   }
++#endif
+ 
+   clang::Selector readSelector() {
+     uint64_t numArgsPlusOne = asImpl().readUInt64();
+diff --git a/include/swift/ClangImporter/SwiftAbstractBasicWriter.h b/include/swift/ClangImporter/SwiftAbstractBasicWriter.h
+index 81a2e5eb..2c2d15eb 100644
+--- a/include/swift/ClangImporter/SwiftAbstractBasicWriter.h
++++ b/include/swift/ClangImporter/SwiftAbstractBasicWriter.h
+@@ -65,9 +65,11 @@ public:
+     asImpl().writeUInt64(uint64_t(value.toInternalRepresentation()));
+   }
+ 
++#if SWIFT_LLVM_FORK // clang 23 has no DynAllocKind
+   void writeDynAllocKind(clang::DynAllocKind value) {
+     asImpl().writeUInt64(uint64_t(llvm::to_underlying(value)));
+   }
++#endif
+ 
+   void writeSelector(clang::Selector selector) {
+     if (selector.isNull()) {
+diff --git a/include/swift/SIL/LoopInfo.h b/include/swift/SIL/LoopInfo.h
+index dc6a61f6..af28f78d 100644
+--- a/include/swift/SIL/LoopInfo.h
++++ b/include/swift/SIL/LoopInfo.h
+@@ -60,6 +60,10 @@ public:
+ 
+ private:
+   friend class llvm::LoopInfoBase<SILBasicBlock, SILLoop>;
++
++  // LLVM 23's LoopInfoBase makes loops from their header block.
++  explicit SILLoop(SILBasicBlock *BB)
++    : llvm::LoopBase<SILBasicBlock, SILLoop>(BB) {}
+ };
+ 
+ /// Information about loops in a function.
+@@ -68,6 +72,7 @@ class SILLoopInfo {
+   using SILLoopInfoBase = llvm::LoopInfoBase<SILBasicBlock, SILLoop>;
+ 
+   SILLoopInfoBase LI;
++  DominanceInfo *Dominance; // LLVM 23's LoopInfoBase::verify needs it.
+ 
+   void operator=(const SILLoopInfo &) = delete;
+   SILLoopInfo(const SILLoopInfo &) = delete;
+diff --git a/lib/AST/AvailabilityDomain.cpp b/lib/AST/AvailabilityDomain.cpp
+index 549e02b0..99de7dbc 100644
+--- a/lib/AST/AvailabilityDomain.cpp
++++ b/lib/AST/AvailabilityDomain.cpp
+@@ -48,8 +48,7 @@ customDomainForClangDecl(ValueDecl *decl) {
+   if (!varDecl)
+     return nullptr;
+ 
+-  auto featureInfo = clangDecl->getASTContext().getFeatureAvailInfo(
+-      const_cast<clang::VarDecl *>(varDecl));
++  auto featureInfo = swift_llvm23::getFeatureAvailInfo(clangDecl->getASTContext(), const_cast<clang::VarDecl *>(varDecl));
+ 
+   // Ensure the decl actually represents an availability domain.
+   if (featureInfo.first.empty())
+diff --git a/lib/AST/ClangTypeConverter.cpp b/lib/AST/ClangTypeConverter.cpp
+index a5a57a7f..5193e259 100644
+--- a/lib/AST/ClangTypeConverter.cpp
++++ b/lib/AST/ClangTypeConverter.cpp
+@@ -90,14 +90,8 @@ getClangBuiltinTypeFromKind(const clang::ASTContext &context,
+   case clang::BuiltinType::Id:                                                 \
+     return context.SingletonId;
+ #include "clang/Basic/HLSLIntangibleTypes.def"
+-#define HLSL_PACKED_TYPE(Name, Id, SingletonId)                                \
+-  case clang::BuiltinType::Id:                                                 \
+-    return context.SingletonId;
+-#include "clang/Basic/HLSLPackedTypes.def"
+-#define SPIRV_TYPE(Name, Id, SingletonId)                                      \
+-  case clang::BuiltinType::Id:                                                 \
+-    return context.SingletonId;
+-#include "clang/Basic/SPIRVTypes.def"
++    // (clang 23 has no HLSL packed types.)
++    // (clang 23 has no SPIR-V types.)
+   }
+ 
+   // Not a valid BuiltinType.
+diff --git a/lib/AST/Decl.cpp b/lib/AST/Decl.cpp
+index f5a72d43..4a3d8d97 100644
+--- a/lib/AST/Decl.cpp
++++ b/lib/AST/Decl.cpp
+@@ -1947,8 +1947,7 @@ AvailabilityRange Decl::getAvailabilityForLinkage() const {
+ bool Decl::isAlwaysWeakImported() const {
+   // For a Clang declaration, trust Clang.
+   if (auto clangDecl = getClangDecl())
+-    return clangDecl->isWeakImported(
+-        getASTContext().LangOpts.getMinPlatformVersion());
++    return clangDecl->isWeakImported(); // clang 23 judges by its own target, the same as Swift's.
+ 
+   // FIXME: Weak linking on Windows is not yet supported
+   // https://github.com/apple/swift/issues/53303
+diff --git a/lib/AST/ModuleDependencies.cpp b/lib/AST/ModuleDependencies.cpp
+index 1b897af6..7ffb9905 100644
+--- a/lib/AST/ModuleDependencies.cpp
++++ b/lib/AST/ModuleDependencies.cpp
+@@ -726,10 +726,21 @@ bool SwiftDependencyScanningService::setupDependencyScanningService(
+   // by-name module lookup to resolve Swift overlay and cross-import overlay
+   // dependencies, so opt into having Clang report them.
+   opts.ReportVisibleModules = true;
++  std::shared_ptr<llvm::cas::ObjectStore> cas;
++#if !SWIFT_LLVM_FORK
++  // clang 23 scans without a CAS (no include trees) and tracks no invalidated
++  // paths.
++  if (invocation.requiresCAS()) {
++    Instance.getDiags().diagnose(SourceLoc(), diag::error_cas_initialization,
++                                 "clang 23 cannot scan with a CAS");
++    return true;
++  }
++  std::function<llvm::IntrusiveRefCntPtr<llvm::vfs::FileSystem>()> makeBaseFS =
++      [] { return llvm::vfs::createPhysicalFileSystem(); };
++#else
+   // Check directory dependencies against the reported paths.
+   opts.ValidateAgainstInvalidatedPaths = true;
+ 
+-  std::shared_ptr<llvm::cas::ObjectStore> cas;
+   if (invocation.requiresCAS()) {
+     CASConfig = invocation.getCASOptions().Config;
+ 
+@@ -770,6 +781,7 @@ bool SwiftDependencyScanningService::setupDependencyScanningService(
+           llvm::vfs::createPhysicalFileSystem(), Paths));
+     };
+   }
++#endif
+ 
+   // The base VFS is derived from the ClangImporter of this invocation, which is
+   // usually fine since it should be the same for the same platform.
+@@ -780,8 +792,10 @@ bool SwiftDependencyScanningService::setupDependencyScanningService(
+   ClangScanningService.emplace(std::move(opts));
+ 
+   // Apply any paths reported before the service was created.
++#if SWIFT_LLVM_FORK
+   for (const auto &Path : PendingInvalidatedPaths)
+     ClangScanningService->addInvalidatedPath(Path);
++#endif
+   PendingInvalidatedPaths.clear();
+ 
+   return false;
+@@ -789,18 +803,27 @@ bool SwiftDependencyScanningService::setupDependencyScanningService(
+ 
+ void SwiftDependencyScanningService::addInvalidatedPath(StringRef Path) {
+   llvm::sys::SmartScopedLock<true> Lock(ScanningServiceGlobalLock);
++#if SWIFT_LLVM_FORK
+   if (!ClangScanningService)
+     PendingInvalidatedPaths.push_back(Path.str());
+   else
+     ClangScanningService->addInvalidatedPath(Path);
++#else
++  (void)Path; // clang 23's scanner tracks no invalidated paths
++#endif
+ }
+ 
+ bool SwiftDependencyScanningService::isDirectoryInvalidated(
+     StringRef Directory) {
+   assert(ClangScanningService && "dependency scanning service was not set up");
++#if SWIFT_LLVM_FORK
+   return ClangScanningService->getModuleCacheEntries()
+       .isDirectoryInvalidated(Directory)
+       .value_or(false);
++#else
++  (void)Directory; // clang 23's scanner tracks no invalidated paths
++  return false;
++#endif
+ }
+ 
+ StringRef SwiftDependencyScanningService::save(StringRef str) {
+diff --git a/lib/Basic/CMakeLists.txt b/lib/Basic/CMakeLists.txt
+index 8d674e74..fbc7e731 100644
+--- a/lib/Basic/CMakeLists.txt
++++ b/lib/Basic/CMakeLists.txt
+@@ -1,6 +1,6 @@
+ 
+-# On non-Darwin require UUID.
+-if(CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
++# On non-Apple systems require UUID.
++if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
+   set(UUID_INCLUDE "")
+   set(UUID_LIBRARIES "")
+ elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+@@ -106,6 +106,9 @@ target_include_directories(swiftBasic PRIVATE
+ 
+ target_link_libraries(swiftBasic PUBLIC
+   swiftDemangling)
++if(TARGET swiftLLVM23Shim)
++  target_link_libraries(swiftBasic PUBLIC swiftLLVM23Shim)
++endif()
+ target_link_libraries(swiftBasic PRIVATE
+   ${UUID_LIBRARIES})
+ 
+diff --git a/lib/Basic/Default/Task.inc b/lib/Basic/Default/Task.inc
+index 278a2472..7873ffa7 100644
+--- a/lib/Basic/Default/Task.inc
++++ b/lib/Basic/Default/Task.inc
+@@ -73,6 +73,19 @@ bool Task::execute() {
+       Env.empty() ? decltype(Envp)(std::nullopt)
+                   : decltype(Envp)(llvm::toStringRefArray(Env.data()));
+ 
++#if SWIFT_JOBS_IN_PROCESS
++  // Runs to the end here, on this thread (see SWIFT_JOBS_IN_PROCESS), writing to the command's own streams: no
++  // files to collect its output in, and TaskQueue does not wait for it.
++  bool InProcessFailed = false;
++  std::string ErrMsg;
++  PI.ReturnCode = llvm::sys::ExecuteAndWait(
++      ExecPath, llvm::toStringRefArray(Argv.data()), Envp, /*Redirects*/ {},
++      /*SecondsToWait*/ 0, /*MemoryLimit*/ 0, &ErrMsg, &InProcessFailed);
++  if (InProcessFailed)
++    llvm::errs() << "error: " << (ErrMsg.empty() ? std::string("cannot run ") + ExecPath : ErrMsg) << "\n";
++  return InProcessFailed;
++#endif
++
+   if (llvm::sys::fs::createTemporaryFile("stdout", "tmp", StdoutPath))
+     return true;
+   llvm::sys::RemoveFileOnSignal(StdoutPath);
+diff --git a/lib/Basic/Default/TaskQueue.inc b/lib/Basic/Default/TaskQueue.inc
+index fd590e81..c036f522 100644
+--- a/lib/Basic/Default/TaskQueue.inc
++++ b/lib/Basic/Default/TaskQueue.inc
+@@ -55,7 +55,7 @@ unsigned TaskQueue::getNumberOfParallelTasks() const {
+ void TaskQueue::addTask(const char *ExecPath, ArrayRef<const char *> Args,
+                         ArrayRef<const char *> Env, void *Context,
+                         bool SeparateErrors) {
+-  auto T = make_unique<Task>(ExecPath, Args, Env, Context, SeparateErrors);
++  auto T = std::make_unique<Task>(ExecPath, Args, Env, Context, SeparateErrors);
+   QueuedTasks.push(std::move(T));
+ }
+ 
+@@ -81,16 +81,22 @@ bool TaskQueue::execute(TaskBeganCallback Began, TaskFinishedCallback Finished,
+     }
+ 
+     std::string ErrMsg;
++#if !SWIFT_JOBS_IN_PROCESS
+     T->PI = Wait(T->PI, 0, true, &ErrMsg);
++#endif
+     int ReturnCode = T->PI.ReturnCode;
+ 
+-    auto StdoutBuffer = llvm::MemoryBuffer::getFile(T->StdoutPath);
+-    StringRef StdoutContents = StdoutBuffer.get()->getBuffer();
+-
++    // In-process jobs (SWIFT_JOBS_IN_PROCESS) wrote to the command's streams, not to these files.
++    StringRef StdoutContents;
+     StringRef StderrContents;
+-    if (T->SeparateErrors) {
+-      auto StderrBuffer = llvm::MemoryBuffer::getFile(T->StderrPath);
+-      StderrContents = StderrBuffer.get()->getBuffer();
++    std::unique_ptr<llvm::MemoryBuffer> StdoutBuffer, StderrBuffer;
++    if (!T->StdoutPath.empty()) {
++      StdoutBuffer = std::move(llvm::MemoryBuffer::getFile(T->StdoutPath).get());
++      StdoutContents = StdoutBuffer->getBuffer();
++    }
++    if (T->SeparateErrors && !T->StderrPath.empty()) {
++      StderrBuffer = std::move(llvm::MemoryBuffer::getFile(T->StderrPath).get());
++      StderrContents = StderrBuffer->getBuffer();
+     }
+ 
+ #if defined(_WIN32)
+@@ -147,8 +153,9 @@ bool TaskQueue::execute(TaskBeganCallback Began, TaskFinishedCallback Finished,
+         ContinueExecution = false;
+       }
+     }
+-    llvm::sys::fs::remove(T->StdoutPath);
+-    if (T->SeparateErrors)
++    if (!T->StdoutPath.empty())
++      llvm::sys::fs::remove(T->StdoutPath);
++    if (T->SeparateErrors && !T->StderrPath.empty())
+       llvm::sys::fs::remove(T->StderrPath);
+   }
+ 
+diff --git a/lib/Basic/Platform.cpp b/lib/Basic/Platform.cpp
+index 741f06fd..229c4449 100644
+--- a/lib/Basic/Platform.cpp
++++ b/lib/Basic/Platform.cpp
+@@ -261,7 +261,7 @@ StringRef swift::getPlatformNameForTriple(const llvm::Triple &triple) {
+     else if (triple.isMusl()) {
+       // The triple for linux-static is <arch>-swift-linux-musl, to distinguish
+       // it from a "normal" musl set-up (ala Alpine).
+-      if (triple.getVendor() == llvm::Triple::Swift)
++      if (triple.getVendorName() == "swift")
+         return "linux-static";
+       else
+         return "musl";
+diff --git a/lib/Basic/Program.cpp b/lib/Basic/Program.cpp
+index 94dbfc2c..e6f428d1 100644
+--- a/lib/Basic/Program.cpp
++++ b/lib/Basic/Program.cpp
+@@ -41,7 +41,7 @@ using namespace swift;
+ 
+ int swift::ExecuteInPlace(const char *Program, const char **args,
+                           const char **env) {
+-#if LLVM_ON_UNIX
++#if LLVM_ON_UNIX && !SWIFT_JOBS_IN_PROCESS
+   int result;
+   if (env)
+     result = execve(Program, const_cast<char **>(args),
+diff --git a/lib/Basic/TaskQueue.cpp b/lib/Basic/TaskQueue.cpp
+index b26751ab..cbe9edf3 100644
+--- a/lib/Basic/TaskQueue.cpp
++++ b/lib/Basic/TaskQueue.cpp
+@@ -18,12 +18,13 @@
+ //===----------------------------------------------------------------------===//
+ 
+ #include "swift/Basic/TaskQueue.h"
++#include "swift/Basic/Program.h"
+ 
+ using namespace swift;
+ using namespace swift::sys;
+ 
+ // Include the correct TaskQueue implementation.
+-#if LLVM_ON_UNIX && !defined(__CYGWIN__) && !defined(__HAIKU__)
++#if LLVM_ON_UNIX && !defined(__CYGWIN__) && !defined(__HAIKU__) && !SWIFT_JOBS_IN_PROCESS
+ #include "Unix/TaskQueue.inc"
+ #elif defined(_WIN32)
+ #include "Windows/TaskQueue.inc"
+diff --git a/lib/ClangImporter/ClangAdapter.cpp b/lib/ClangImporter/ClangAdapter.cpp
+index 1319cc0a..e181642b 100644
+--- a/lib/ClangImporter/ClangAdapter.cpp
++++ b/lib/ClangImporter/ClangAdapter.cpp
+@@ -439,7 +439,6 @@ OmissionTypeName importer::getClangTypeNameForOmission(clang::ASTContext &ctx,
+     case clang::BuiltinType::BoundMember:
+     case clang::BuiltinType::BuiltinFn:
+     case clang::BuiltinType::IncompleteMatrixIdx:
+-    case clang::BuiltinType::MetaInfo:
+     case clang::BuiltinType::Overload:
+     case clang::BuiltinType::PseudoObject:
+     case clang::BuiltinType::UnknownAny:
+@@ -536,13 +535,11 @@ OmissionTypeName importer::getClangTypeNameForOmission(clang::ASTContext &ctx,
+       return OmissionTypeName();
+ 
+     // HLSL packed builtin types that don't have Swift equivalents.
+-#define HLSL_PACKED_TYPE(Name, Id, SingletonId) case clang::BuiltinType::Id:
+-#include "clang/Basic/HLSLPackedTypes.def"
++    // (clang 23 has no HLSL packed types.)
+       return OmissionTypeName();
+ 
+     // SPIR-V builtin types that don't have Swift equivalents.
+-#define SPIRV_TYPE(Name, Id, SingletonId) case clang::BuiltinType::Id:
+-#include "clang/Basic/SPIRVTypes.def"
++    // (clang 23 has no SPIR-V types.)
+       return OmissionTypeName();
+     }
+   }
+diff --git a/lib/ClangImporter/ClangDerivedConformances.cpp b/lib/ClangImporter/ClangDerivedConformances.cpp
+index 1c0bcaeb..5e6590a7 100644
+--- a/lib/ClangImporter/ClangDerivedConformances.cpp
++++ b/lib/ClangImporter/ClangDerivedConformances.cpp
+@@ -590,7 +590,7 @@ findIteratorTypeTag(clang::Sema &sema, const clang::CXXRecordDecl *decl) {
+         ctx.DeclarationNames.getIdentifier(&ctx.Idents.get("iterator_traits"));
+     if (auto *iterator_traits = stdNS->lookup(iteratorTraitsId)
+                                     .find_first<clang::ClassTemplateDecl>()) {
+-      llvm::FoldingSetInsertToken insertToken; // unused
++      void *insertToken = nullptr; // unused (clang 23 insert position)
+       auto declTy = sema.getASTContext().getCanonicalTagType(decl);
+ 
+       if (auto *traitSpecialization = iterator_traits->findSpecialization(
+diff --git a/lib/ClangImporter/ClangImporter.cpp b/lib/ClangImporter/ClangImporter.cpp
+index b7100ad1..318230b3 100644
+--- a/lib/ClangImporter/ClangImporter.cpp
++++ b/lib/ClangImporter/ClangImporter.cpp
+@@ -195,8 +195,10 @@ namespace {
+       if (!Impl.IsReadingBridgingPCH)
+         return;
+ 
++#if SWIFT_LLVM_FORK // clang 23 modules have no CASID
+       if (Impl.CASIDForPCH)
+         Reader->getModuleManager().getPrimaryModule().CASID = *Impl.CASIDForPCH;
++#endif
+     }
+ 
+     void DeclRead(clang::GlobalDeclID ID, const clang::Decl *D) override {
+@@ -945,8 +947,10 @@ void importer::getNormalInvocationArguments(
+     llvm::append_values(invocationArgStrs,
+                         "-fswift-version-independent-apinotes");
+ 
++#if SWIFT_LLVM_FORK // bounds-safety attributes are in Swift's clang only
+   if (!LangOpts.DisableSafeInteropWrappers)
+     invocationArgStrs.push_back("-fexperimental-bounds-safety-attributes");
++#endif
+ 
+   // Forward sanitizer flags to the Clang importer so C++ code imported by it
+   // gets the same instrumentation as the Swift code. Only forward sanitizers
+@@ -1119,10 +1123,12 @@ void importer::addCommonInvocationArguments(
+     invocationArgStrs.push_back(overrideResourceDir);
+   }
+ 
++#if SWIFT_LLVM_FORK // clang 23 has no -index-store-path
+   if (!importerOpts.IndexStorePath.empty()) {
+     invocationArgStrs.push_back("-index-store-path");
+     invocationArgStrs.push_back(importerOpts.IndexStorePath);
+   }
++#endif
+ 
+   invocationArgStrs.push_back("-fansi-escape-codes");
+ 
+@@ -1205,7 +1211,6 @@ bool ClangImporter::canReadPCH(StringRef PCHFilename) {
+   invocation->getPreprocessorOpts().DisablePCHOrModuleValidation =
+       clang::DisableValidationForModuleKind::None;
+   invocation->getHeaderSearchOpts().ModulesValidateSystemHeaders = true;
+-  invocation->getLangOpts().NeededByPCHOrCompilationUsesPCH = true;
+ 
+   // ClangImporter::create adds a remapped MemoryBuffer that we don't need
+   // here.  Moreover, it's a raw pointer owned by the preprocessor options; if
+@@ -1221,8 +1226,10 @@ bool ClangImporter::canReadPCH(StringRef PCHFilename) {
+   CI.setDiagnostics(&*clang::CompilerInstance::createDiagnostics(
+       Impl.Instance->getVirtualFileSystem(), diagOpts));
+ 
++#if SWIFT_LLVM_FORK // clang 23 has no CAS-backed compiler instance
+   if (Impl.CAS)
+     CI.setCASDatabases(Impl.CAS, Impl.ResultCache);
++#endif
+ 
+   // Note: Reusing the file manager is safe; this is a component that's already
+   // reused when building PCM files for the module cache.
+@@ -1514,6 +1521,7 @@ std::unique_ptr<clang::CompilerInvocation> ClangImporter::createClangInvocation(
+     // to reduce the number of argument passing on the command-line and swift
+     // compiler can be more efficient to compute swift cache key without having
+     // the knowledge about clang command-line options.
++#if SWIFT_LLVM_FORK // compilation caching
+     if (ctx.CASOpts.EnableCaching || ctx.CASOpts.ImportModuleFromCAS) {
+       CI->getCASOpts().CASPath = ctx.CASOpts.Config.CASPath;
+       CI->getCASOpts().PluginPath = ctx.CASOpts.Config.PluginPath;
+@@ -1530,15 +1538,18 @@ std::unique_ptr<clang::CompilerInvocation> ClangImporter::createClangInvocation(
+         CI->getFrontendOpts().Inputs.clear();
+       }
+     }
++#endif
+ 
+     if (!clangFileMapping.redirectedFiles.empty() &&
+         !ctx.CASOpts.HasImmutableFileSystem)
+       CI->getHeaderSearchOpts().AddVFSOverlayFile(
+           getClangSystemOverlayFile(ctx.SearchPathOpts));
+ 
++#if SWIFT_LLVM_FORK // clang 23 writes no index store
+     // Forward the index store path. That information is not passed to scanner
+     // and it is cached invariant so we don't want to re-scan if that changed.
+     CI->getFrontendOpts().IndexStorePath = ctx.ClangImporterOpts.IndexStorePath;
++#endif
+   } else {
+     // Otherwise, create cc1 arguments from driver args.
+     auto driverArgs = getClangDriverArguments(ctx, forCodeGen);
+@@ -1584,8 +1595,7 @@ std::unique_ptr<clang::CompilerInvocation> ClangImporter::createClangInvocation(
+   // to missing files and report the error that clang would throw manually.
+   // rdar://77516546 is tracking that the clang importer should be more
+   // resilient and provide a module even if there were building it.
+-  auto TempVFS = clang::createVFSFromCompilerInvocation(*CI, *clangDiags, vfs,
+-                                                        Impl.CAS);
++  auto TempVFS = clang::createVFSFromCompilerInvocation(*CI, *clangDiags, vfs);
+ 
+   std::vector<std::string> FilteredModuleMapFiles;
+   for (const auto &ModuleMapFile : CI->getFrontendOpts().ModuleMapFiles) {
+@@ -1715,8 +1725,10 @@ std::unique_ptr<ClangImporter> ClangImporter::create(
+   if (tracker)
+     instance.addDependencyCollector(tracker->getClangCollector());
+ 
++#if SWIFT_LLVM_FORK // clang 23 has no CAS-backed compiler instance
+   if (importer->Impl.CAS)
+     instance.setCASDatabases(importer->Impl.CAS, importer->Impl.ResultCache);
++#endif
+ 
+   // Now set up the real client for Clang diagnostics---configured with proper
+   // options---as opposed to the temporary one we made above.
+@@ -1822,7 +1834,6 @@ std::unique_ptr<ClangImporter> ClangImporter::create(
+   // example, if we combined the early exit below with the one above) would make
+   // the compiler instance used to emit PCMs incompatible with the one used to
+   // read them later.
+-  instance.getLangOpts().NeededByPCHOrCompilationUsesPCH = true;
+ 
+   // Clang implicitly enables this by default in C++20 mode.
+   instance.getLangOpts().ModulesLocalVisibility = false;
+@@ -1830,7 +1841,9 @@ std::unique_ptr<ClangImporter> ClangImporter::create(
+   if (importerOpts.Mode == ClangImporterOptions::Modes::PrecompiledModule)
+     return importer;
+ 
++#if SWIFT_LLVM_FORK // compilation caching
+   instance.initializeDelayedInputFileFromCAS();
++#endif
+   if (instance.getFrontendOpts().Inputs.empty())
+     return nullptr; // no inputs available.
+ 
+@@ -1855,7 +1868,9 @@ std::unique_ptr<ClangImporter> ClangImporter::create(
+                                                 /*SkipFunctionBodies=*/false));
+ 
+   clangPP.EnterMainSourceFile();
+-#if LLVM_VERSION_MAJOR >= 24
++// Upstream clang 23 needs Initialize too: it opens the translation unit
++// scope, without which the first declaration crashes.
++#if LLVM_VERSION_MAJOR >= 23
+   importer->Impl.Parser->Initialize();
+ #else
+   importer->Impl.Parser->ConsumeToken();
+@@ -2225,11 +2240,25 @@ bool ClangImporter::bindBridgingHeader(ModuleDecl *adapter, SourceLoc diagLoc) {
+   return false;
+ }
+ 
++/// Whether the input is a header rather than a CAS include tree (always, for clang 23).
++static bool hasNoClangIncludeTree(const clang::FrontendOptions &opts) {
++#if SWIFT_LLVM_FORK
++  return opts.CASIncludeTreeID.empty();
++#else
++  (void)opts;
++  return true;
++#endif
++}
++
+ static llvm::Expected<llvm::cas::ObjectRef>
+ setupIncludeTreeInput(clang::CompilerInvocation &invocation,
+                       StringRef headerPath, StringRef pchIncludeTree,
+                       std::shared_ptr<llvm::cas::ObjectStore> CAS,
+                       std::shared_ptr<llvm::cas::ActionCache> Cache) {
++#if !SWIFT_LLVM_FORK
++  // Include trees are clang CAS input, which clang 23 lacks.
++  return llvm::createStringError("clang include trees need Swift's LLVM");
++#else
+   auto ID = CAS->parseID(pchIncludeTree);
+   if (!ID)
+     return ID.takeError();
+@@ -2258,6 +2287,7 @@ setupIncludeTreeInput(clang::CompilerInvocation &invocation,
+       *includeTreeRef, headerPath, clang::Language::ObjC));
+ 
+   return *includeTreeRef;
++#endif
+ }
+ 
+ std::string ClangImporter::getBridgingHeaderContents(
+@@ -2288,8 +2318,10 @@ std::string ClangImporter::getBridgingHeaderContents(
+       std::move(invocation), Impl.Instance->getPCHContainerOperations(),
+       Impl.Instance->getModuleCachePtr());
+ 
++#if SWIFT_LLVM_FORK // clang 23 has no CAS-backed compiler instance
+   if (Impl.CAS)
+     rewriteInstance.setCASDatabases(Impl.CAS, Impl.ResultCache);
++#endif
+ 
+   rewriteInstance.setVirtualFileSystem(
+       Impl.Instance->getVirtualFileSystemPtr());
+@@ -2309,6 +2341,7 @@ std::string ClangImporter::getBridgingHeaderContents(
+       void ExecuteAction() override {
+         clang::CompilerInstance &compiler = getCompilerInstance();
+         // If the input is include tree, setup the IncludeTreePPAction.
++#if SWIFT_LLVM_FORK // clang 23 has no include trees (setupIncludeTreeInput fails first)
+         if (includeTreeRef) {
+           auto IncludeTreeRoot = clang::cas::IncludeTreeRoot::get(
+               compiler.getOrCreateObjectStore(), *includeTreeRef);
+@@ -2321,6 +2354,7 @@ std::string ClangImporter::getBridgingHeaderContents(
+           compiler.getPreprocessor().setPPCachedActions(
+               std::move(*PPCachedAct));
+         }
++#endif
+ 
+         clang::RewriteIncludesInInput(compiler.getPreprocessor(), &OS,
+                                       compiler.getPreprocessorOutputOpts());
+@@ -2369,10 +2403,12 @@ static
+ std::unique_ptr<clang::FrontendAction> wrapActionForIndexingIfEnabled(
+     const clang::FrontendOptions &FrontendOpts,
+     std::unique_ptr<clang::FrontendAction> action) {
++#if SWIFT_LLVM_FORK // clang 23 writes no index store
+   if (!FrontendOpts.IndexStorePath.empty()) {
+     return clang::index::createIndexDataRecordingAction(
+         FrontendOpts, std::move(action));
+   }
++#endif
+   return action;
+ }
+ 
+@@ -2386,18 +2422,24 @@ ClangImporter::cloneCompilerInstanceForPrecompiling() {
+ 
+   auto &FrontendOpts = invocation->getFrontendOpts();
+   FrontendOpts.DisableFree = false;
++#if SWIFT_LLVM_FORK
+   if (FrontendOpts.CASIncludeTreeID.empty())
+     FrontendOpts.Inputs.clear();
+ 
+   // Share the CASOption and the underlying CAS.
+   invocation->setCASOption(Impl.Invocation->getCASOptsPtr());
++#else
++  FrontendOpts.Inputs.clear(); // clang 23 has no include trees or CAS options
++#endif
+ 
+   auto clonedInstance = std::make_unique<clang::CompilerInstance>(
+       std::move(invocation), Impl.Instance->getPCHContainerOperations(),
+       Impl.Instance->getModuleCachePtr());
+ 
++#if SWIFT_LLVM_FORK // clang 23 has no CAS-backed compiler instance
+   if (Impl.CAS)
+     clonedInstance->setCASDatabases(Impl.CAS, Impl.ResultCache);
++#endif
+   clonedInstance->setVirtualFileSystem(
+       Impl.Instance->getVirtualFileSystemPtr());
+   clonedInstance->setFileManager(Impl.Instance->getFileManagerPtr());
+@@ -2449,9 +2491,10 @@ static void publishBuiltPCH(clang::CompilerInstance &instance,
+   // Making an explicit copy of the underlying memory mapped file so any
+   // modification to the PCH file on disk will not affect module cache. The
+   // in-memory module cache holds AST files extracted from their container.
+-  auto copy = instance.getPCHContainerReader().ExtractPCH(
+-      llvm::MemoryBuffer::getMemBufferCopy((*buffer)->getBuffer(),
+-                                           (*buffer)->getBufferIdentifier()));
++  // clang 23's ExtractPCH returns the AST's bytes inside the container.
++  auto copy = llvm::MemoryBuffer::getMemBufferCopy(
++      instance.getPCHContainerReader().ExtractPCH((*buffer)->getMemBufferRef()),
++      (*buffer)->getBufferIdentifier());
+ 
+   instance.getModuleCache().getInMemoryModuleCache().addBuiltPCM(
+       pchPath, std::move(copy), status->getSize(),
+@@ -2464,13 +2507,12 @@ bool ClangImporter::emitBridgingPCH(
+   auto &invocation = emitInstance->getInvocation();
+ 
+   auto &LangOpts = invocation.getLangOpts();
+-  LangOpts.NeededByPCHOrCompilationUsesPCH = true;
+ 
+   auto language = getLanguageFromOptions(LangOpts);
+   auto inputFile = clang::FrontendInputFile(headerPath, language);
+ 
+   auto &FrontendOpts = invocation.getFrontendOpts();
+-  if (invocation.getFrontendOpts().CASIncludeTreeID.empty())
++  if (hasNoClangIncludeTree(invocation.getFrontendOpts()))
+     FrontendOpts.Inputs = {inputFile};
+   FrontendOpts.OutputFile = outputPCHPath.str();
+   FrontendOpts.ProgramAction = clang::frontend::GeneratePCH;
+@@ -2507,7 +2549,7 @@ bool ClangImporter::runPreprocessor(
+   auto inputFile = clang::FrontendInputFile(inputPath, language);
+ 
+   auto &FrontendOpts = invocation.getFrontendOpts();
+-  if (invocation.getFrontendOpts().CASIncludeTreeID.empty())
++  if (hasNoClangIncludeTree(invocation.getFrontendOpts()))
+     FrontendOpts.Inputs = {inputFile};
+   FrontendOpts.OutputFile = outputPath.str();
+   FrontendOpts.ProgramAction = clang::frontend::PrintPreprocessedInput;
+@@ -2531,7 +2573,7 @@ bool ClangImporter::emitPrecompiledModule(
+   auto language = getLanguageFromOptions(LangOpts);
+ 
+   auto &FrontendOpts = invocation.getFrontendOpts();
+-  if (invocation.getFrontendOpts().CASIncludeTreeID.empty()) {
++  if (hasNoClangIncludeTree(invocation.getFrontendOpts())) {
+     auto inputFile = clang::FrontendInputFile(
+         moduleMapPath,
+         clang::InputKind(language, clang::InputKind::ModuleMap, false),
+@@ -2565,7 +2607,7 @@ bool ClangImporter::dumpPrecompiledModule(
+           clang::Language::Unknown, clang::InputKind::Precompiled, false));
+ 
+   auto &FrontendOpts = invocation.getFrontendOpts();
+-  if (invocation.getFrontendOpts().CASIncludeTreeID.empty())
++  if (hasNoClangIncludeTree(invocation.getFrontendOpts()))
+     FrontendOpts.Inputs = {inputFile};
+   FrontendOpts.OutputFile = outputPath.str();
+ 
+@@ -2761,6 +2803,7 @@ ModuleDecl *ClangImporter::Implementation::loadModuleClang(
+         clangPath.front().getIdentifierInfo(), diagEngine, importLoc);
+ 
+     std::string preservedIndexStorePathOption;
++#if SWIFT_LLVM_FORK // clang 23 writes no index store
+     auto &clangFEOpts = Instance->getFrontendOpts();
+     if (!clangFEOpts.IndexStorePath.empty()) {
+       StringRef moduleName = path[0].getIdentifierInfo()->getName();
+@@ -2770,16 +2813,19 @@ ModuleDecl *ClangImporter::Implementation::loadModuleClang(
+         clangFEOpts.IndexStorePath.clear();
+       }
+     }
++#endif
+ 
+     clang::SourceLocation clangImportLoc = getNextIncludeLoc();
+     clang::ModuleLoadResult result =
+         Instance->loadModule(clangImportLoc, path, visibility,
+                              /*IsInclusionDirective=*/false);
+ 
++#if SWIFT_LLVM_FORK
+     if (!preservedIndexStorePathOption.empty()) {
+       // Restore the -index-store-path option.
+       clangFEOpts.IndexStorePath = preservedIndexStorePathOption;
+     }
++#endif
+ 
+     if (result && (visibility == clang::Module::AllVisible)) {
+       getClangPreprocessor().makeModuleVisible(result, clangImportLoc);
+@@ -4672,7 +4718,7 @@ void ClangModuleUnit::lookupAvailabilityDomains(
+   auto domainName = identifier.str();
+   auto &clangASTContext = getClangASTContext();
+ 
+-  auto domainInfo = clangASTContext.getFeatureAvailInfo(domainName);
++  auto domainInfo = swift_llvm23::getFeatureAvailInfo(clangASTContext, domainName);
+   if (domainInfo.Kind == clang::FeatureAvailKind::None)
+     return;
+ 
+@@ -4769,7 +4815,7 @@ clang::CodeGenOptions &ClangImporter::getCodeGenOpts() const {
+ }
+ 
+ std::string ClangImporter::computeClangContextHash() const {
+-  return Impl.Invocation->computeContextHash(Impl.Instance->getDiagnostics());
++  return Impl.Invocation->computeContextHash(); // clang 23 takes no diagnostics
+ }
+ 
+ std::vector<std::string>
+@@ -4789,14 +4835,19 @@ ClangImporter::getSwiftExplicitModuleDirectCC1Args() const {
+   (void)success;
+   assert(success && "clang options from clangImporter failed to parse");
+ 
++#if !SWIFT_LLVM_FORK
++  return instance.getCC1CommandLine(); // clang 23: no compilation caching
++#else
+   if (!Impl.SwiftContext.CASOpts.EnableCaching)
+     return instance.getCC1CommandLine();
+ 
+   // Clear some options that are not needed.
+   instance.clearImplicitModuleBuildOptions();
+ 
++#if SWIFT_LLVM_FORK // clang 23 has no CAS options
+   // CASOpts are forwarded from swift arguments.
+   instance.getCASOpts() = clang::CASOptions();
++#endif
+ 
+   // HeaderSearchOptions.
+   // Clang search options are only used by scanner and clang importer from main
+@@ -4814,8 +4865,10 @@ ClangImporter::getSwiftExplicitModuleDirectCC1Args() const {
+   // APINotesOptions.
+   instance.getAPINotesOpts().ModuleSearchPaths.clear();
+ 
++#if SWIFT_LLVM_FORK // clang 23 writes no index store
+   // IndexStorePath is forwarded from swift.
+   FEOpts.IndexStorePath.clear();
++#endif
+ 
+   // PreprocessorOptions.
+   // Cannot clear macros as the main module clang importer doesn't have clang
+@@ -4848,6 +4901,7 @@ ClangImporter::getSwiftExplicitModuleDirectCC1Args() const {
+   }
+ 
+   return instance.getCC1CommandLine();
++#endif
+ }
+ 
+ std::optional<Decl *>
+@@ -8835,7 +8889,7 @@ StructDecl *
+ ClangImporter::instantiateCXXClassTemplate(
+     clang::ClassTemplateDecl *decl,
+     ArrayRef<clang::TemplateArgument> arguments) {
+-  llvm::FoldingSetInsertToken InsertToken;
++  void *InsertToken = nullptr; // clang 23's insert position
+   auto *ctsd = decl->findSpecialization(arguments, InsertToken);
+   if (!ctsd) {
+     ctsd = clang::ClassTemplateSpecializationDecl::Create(
+@@ -8891,7 +8945,7 @@ ClangImporter::instantiateForeignReferenceSubclassShim(
+       integralArg(swiftFieldsAlign)};
+ 
+   // Find or create the clang specialization. Don't import the type into Swift.
+-  llvm::FoldingSetInsertToken insertPosition;
++  void *insertPosition = nullptr; // clang 23's insert position
+   auto spec =
+       shimTemplate->findSpecialization(shimTemplateArgs, insertPosition);
+   if (!spec) {
+@@ -9959,10 +10013,34 @@ static bool hasSwiftNoEscapeTypeAttr(const clang::ParmVarDecl *param) {
+ /// references, which Swift already treats as non-escaping. A reference to a
+ /// block is the exception: the block it refers to is imported as a closure,
+ /// which is escaping unless annotated.
++/// Sema::isValidPointerAttrType of clang 23, which uses no Sema state (Swift's
++/// clang has it as a free function).
++static bool isValidPointerAttrType(clang::QualType T, bool RefOkay = false) {
++  if (T->isDependentType())
++    return true;
++  if (RefOkay) {
++    if (T->isReferenceType())
++      return true;
++  } else {
++    T = T.getNonReferenceType();
++  }
++  if (const clang::RecordType *UT = T->getAsUnionType()) {
++    clang::RecordDecl *UD = UT->getDecl()->getDefinitionOrSelf();
++    if (UD->hasAttr<clang::TransparentUnionAttr>()) {
++      for (const auto *I : UD->fields()) {
++        clang::QualType QT = I->getType();
++        if (QT->isAnyPointerType() || QT->isBlockPointerType())
++          return true;
++      }
++    }
++  }
++  return T->isAnyPointerType() || T->isBlockPointerType();
++}
++
+ static bool isValidNoEscapeType(clang::QualType type) {
+   if (type->isReferenceType())
+     return type->getPointeeType()->isBlockPointerType();
+-  return clang::isValidPointerAttrType(type) || type->isRecordType();
++  return isValidPointerAttrType(type) || type->isRecordType();
+ }
+ 
+ bool importer::isNoEscapeParam(const clang::ParmVarDecl *param) {
+@@ -10966,8 +11044,7 @@ static bool isSinglePointer(clang::QualType type) {
+   if (!type->isPointerType())
+     return false;
+   while (const auto *attributed = type->getAs<clang::AttributedType>()) {
+-    if (attributed->getAttrKind() == clang::attr::PtrSingle)
+-      return true;
++    // clang 23 has no -fbounds-safety, so no __single attribute.
+     type = attributed->getModifiedType();
+   }
+   return false;
+diff --git a/lib/ClangImporter/ClangIncludePaths.cpp b/lib/ClangImporter/ClangIncludePaths.cpp
+index bd7087f5..ca7a642f 100644
+--- a/lib/ClangImporter/ClangIncludePaths.cpp
++++ b/lib/ClangImporter/ClangIncludePaths.cpp
+@@ -337,7 +337,7 @@ static void getLibStdCxxFileMapping(
+     return;
+   // Android uses libc++, as does our fully static Linux config.
+   if (triple.isAndroid()
+-      || (triple.isMusl() && triple.getVendor() == llvm::Triple::Swift))
++      || (triple.isMusl() && triple.getVendorName() == "swift"))
+     return;
+   // Make sure we are building with libstdc++. On platforms where libstdc++ is
+   // the default C++ stdlib, users can still compile with `-Xcc -stdlib=libc++`.
+diff --git a/lib/ClangImporter/ClangLookup.cpp b/lib/ClangImporter/ClangLookup.cpp
+index 10a80771..39fa1a8e 100644
+--- a/lib/ClangImporter/ClangLookup.cpp
++++ b/lib/ClangImporter/ClangLookup.cpp
+@@ -630,16 +630,20 @@ getFRTFactoryCandidates(ClangImporter::Implementation &Impl,
+ 
+   clang::ImplicitAllocationParameters IAP(clang::AlignedAllocationMode::No);
+   clang::Sema::SFINAETrap trap(S);
+-  auto foundAllocation = S.FindAllocationFunctions(
++  // clang 23 returns true on failure and gives the operators through out
++  // parameters.
++  clang::FunctionDecl *operatorNew = nullptr;
++  clang::FunctionDecl *operatorDelete = nullptr;
++  bool failed = S.FindAllocationFunctions(
+       record->getLocation(), clang::SourceRange(),
+       clang::AllocationFunctionScope::Both,
+       clang::AllocationFunctionScope::Both,
+       record->getASTContext().getCanonicalTagType(record), /*IsArray=*/false,
+-      IAP, clang::MultiExprArg(), /*Diagnose=*/false);
+-  if (trap.hasErrorOccurred() || !foundAllocation)
++      IAP, clang::MultiExprArg(), operatorNew, operatorDelete,
++      /*Diagnose=*/false);
++  if (trap.hasErrorOccurred() || failed)
+     return {};
+ 
+-  clang::FunctionDecl *operatorNew = foundAllocation->OperatorNew;
+   if (!operatorNew || operatorNew->isDeleted() ||
+       operatorNew->getAccess() == clang::AS_private ||
+       operatorNew->getAccess() == clang::AS_protected)
+diff --git a/lib/ClangImporter/ClangModuleDependencyScanner.cpp b/lib/ClangImporter/ClangModuleDependencyScanner.cpp
+index 5d584bee..a349e16b 100644
+--- a/lib/ClangImporter/ClangModuleDependencyScanner.cpp
++++ b/lib/ClangImporter/ClangModuleDependencyScanner.cpp
+@@ -155,14 +155,18 @@ void ClangImporter::getBridgingHeaderOptions(
+   // invocation, not swift invocation.
+   depsInvocation.getFrontendOpts().ProgramAction =
+       clang::frontend::ActionKind::GeneratePCH;
++#if SWIFT_LLVM_FORK // clang 23 has no cache keys, prefix mappings or CAS
+   depsInvocation.getFrontendOpts().ModuleCacheKeys.clear();
+   depsInvocation.getFrontendOpts().PathPrefixMappings.clear();
++#endif
+   depsInvocation.getFrontendOpts().OutputFile.clear();
+ 
++#if SWIFT_LLVM_FORK
+   // Reset CASOptions since that should be coming from swift. The include tree
+   // is passed via `-clang-include-tree-root`.
+   depsInvocation.getCASOpts() = clang::CASOptions();
+   depsInvocation.getFrontendOpts().CASIncludeTreeID.clear();
++#endif
+ 
+   llvm::BumpPtrAllocator allocator;
+   llvm::StringSaver saver(allocator);
+@@ -176,8 +180,10 @@ void ClangImporter::getBridgingHeaderOptions(
+   ctx.CASOpts.enumerateCASConfigurationFlags(
+       [&](StringRef Arg) { swiftArgs.push_back(Arg.str()); });
+ 
++#if SWIFT_LLVM_FORK // clang 23 makes no include trees
+   if (auto Tree = deps.IncludeTreeID) {
+     swiftArgs.push_back("-clang-include-tree-root");
+     swiftArgs.push_back(*Tree);
+   }
++#endif
+ }
+diff --git a/lib/ClangImporter/ImportDecl.cpp b/lib/ClangImporter/ImportDecl.cpp
+index 83e4a179..2e573815 100644
+--- a/lib/ClangImporter/ImportDecl.cpp
++++ b/lib/ClangImporter/ImportDecl.cpp
+@@ -653,8 +653,8 @@ static bool hasClangAvailability(ClangImporter::Implementation &impl,
+     return false;
+ 
+   for (auto *attr : decl->attrs()) {
+-    if (isa<clang::DomainAvailabilityAttr, clang::UnavailableAttr,
+-            clang::DeprecatedAttr>(attr))
++    // (clang 23 has no availability domains.)
++    if (isa<clang::UnavailableAttr, clang::DeprecatedAttr>(attr))
+       return true;
+     if (auto *avail = dyn_cast<clang::AvailabilityAttr>(attr)) {
+       auto platform = avail->getPlatform()->getName();
+@@ -5752,8 +5752,10 @@ namespace {
+ 
+       // If the decl represents an availability domain, eagerly synthesize its
+       // `if #available` predicate function.
++#if SWIFT_LLVM_FORK // clang 23 has no availability domains
+       if (decl->hasAttr<clang::AvailabilityDomainAttr>())
+         (void)synthesizer.makeAvailabilityDomainPredicate(decl);
++#endif
+ 
+       return result;
+     }
+@@ -10899,6 +10901,7 @@ void ClangImporter::Implementation::importAttributes(
+ 
+     // __attribute__((availability(domain:)))
+     //
++#if SWIFT_LLVM_FORK // clang 23 has no availability domains
+     if (auto avail = dyn_cast<clang::DomainAvailabilityAttr>(*AI)) {
+       auto *declContext = MappedDecl->getInnermostDeclContext();
+ 
+@@ -10924,6 +10927,7 @@ void ClangImporter::Implementation::importAttributes(
+         MappedDecl->addAttribute(avAttr);
+       }
+     }
++#endif
+ 
+     // __attribute__((swift_attr("attribute"))) are handled by
+     // importSwiftAttrAttributes(). Other attributes are ignored.
+diff --git a/lib/ClangImporter/ImportMacro.cpp b/lib/ClangImporter/ImportMacro.cpp
+index dcb3f445..ed536c7f 100644
+--- a/lib/ClangImporter/ImportMacro.cpp
++++ b/lib/ClangImporter/ImportMacro.cpp
+@@ -50,8 +50,8 @@ static Type importMacroTypeOverride(ClangImporter::Implementation &Impl,
+     return Type();
+ 
+   clang::Sema &S = Impl.getClangSema();
+-  auto Info = S.ProcessAPINotes(ClangN.getOwningClangModule(), II,
+-                                macro->getDefinitionLoc());
++  auto Info = swift_llvm23::lookupMacroAPINotes(
++      S, ClangN.getOwningClangModule(), II, macro->getDefinitionLoc());
+   if (!Info || Info->getType().empty())
+     return Type();
+ 
+diff --git a/lib/ClangImporter/ImportName.cpp b/lib/ClangImporter/ImportName.cpp
+index e2840322..a4b993e9 100644
+--- a/lib/ClangImporter/ImportName.cpp
++++ b/lib/ClangImporter/ImportName.cpp
+@@ -2644,7 +2644,7 @@ NameImporter::importMacroName(const clang::IdentifierInfo *II,
+   // Honor an APINotes 'SwiftName:' override, if one applies. A macro constant
+   // can only be renamed to a simple identifier, so reject function, operator,
+   // and member names, which are meaningless here.
+-  if (auto notes = getClangSema().ProcessAPINotes(M, II, MI->getDefinitionLoc())) {
++  if (auto notes = swift_llvm23::lookupMacroAPINotes(getClangSema(), M, II, MI->getDefinitionLoc())) {
+     if (!notes->SwiftName.empty()) {
+       ParsedDeclName ident = parseDeclName(notes->SwiftName);
+       if (ident && !ident.isOperator() && !ident.IsFunctionName &&
+diff --git a/lib/ClangImporter/ImportType.cpp b/lib/ClangImporter/ImportType.cpp
+index 16c4325c..8736e5ca 100644
+--- a/lib/ClangImporter/ImportType.cpp
++++ b/lib/ClangImporter/ImportType.cpp
+@@ -103,7 +103,6 @@ importer::getBuiltinTypeSwiftName(const clang::BuiltinType *type) {
+   case clang::BuiltinType::BoundMember:
+   case clang::BuiltinType::BuiltinFn:
+   case clang::BuiltinType::IncompleteMatrixIdx:
+-  case clang::BuiltinType::MetaInfo:
+   case clang::BuiltinType::Overload:
+   case clang::BuiltinType::PseudoObject:
+   case clang::BuiltinType::UnknownAny:
+@@ -198,13 +197,11 @@ importer::getBuiltinTypeSwiftName(const clang::BuiltinType *type) {
+     return std::nullopt;
+ 
+     // HLSL packed builtin types that don't have Swift equivalents.
+-#define HLSL_PACKED_TYPE(Name, Id, SingletonId) case clang::BuiltinType::Id:
+-#include "clang/Basic/HLSLPackedTypes.def"
++    // (clang 23 has no HLSL packed types.)
+     return std::nullopt;
+ 
+     // SPIRV opaque builtin types that don't have Swift equivalents.
+-#define SPIRV_TYPE(Name, Id, SingletonId) case clang::BuiltinType::Id:
+-#include "clang/Basic/SPIRVTypes.def"
++    // (clang 23 has no SPIR-V types.)
+     return std::nullopt;
+   }
+ 
+@@ -484,20 +481,6 @@ namespace {
+       return Visit(type->desugar());
+     }
+ 
+-    ImportResult VisitDynamicRangePointerType(
+-        const clang::DynamicRangePointerType *type) {
+-      // DynamicRangePointerType is a clang type representing a pointer with
+-      // an "ended_by" type attribute for -fbounds-safety.
+-      return Visit(type->desugar());
+-    }
+-
+-    ImportResult VisitValueTerminatedType(
+-        const clang::ValueTerminatedType *type) {
+-      // ValueTerminatedType is a clang type representing a pointer with
+-      // a "terminated_by" type attribute for -fbounds-safety.
+-      return Visit(type->desugar());
+-    }
+-
+     ImportResult VisitMemberPointerType(const clang::MemberPointerType *type) {
+       return Type();
+     }
+@@ -1095,7 +1078,7 @@ namespace {
+     SUGAR_TYPE(Using)
+     SUGAR_TYPE(BTFTagAttributed)
+     SUGAR_TYPE(PredefinedSugar)
+-    SUGAR_TYPE(LateParsedAttr)
++    // (clang 23 has no LateParsedAttrType.)
+ 
+     ImportResult VisitDecayedType(const clang::DecayedType *type) {
+       clang::ASTContext &clangCtx = Impl.getClangASTContext();
+@@ -4121,7 +4104,7 @@ public:
+   }
+ 
+   DESUGAR(MacroQualified)
+-  DESUGAR(LateParsedAttr)
++  // (clang 23 has no LateParsedAttrType.)
+   DESUGAR(Adjusted)
+   DESUGAR(TypeOfExpr)
+   DESUGAR(TypeOf)
+@@ -4149,7 +4132,7 @@ public:
+   STOP(ObjCObject)
+   STOP(ObjCObjectPointer)
+   DESUGAR(BoundsAttributed)
+-  DESUGAR(ValueTerminated)
++  // (clang 23 has no ValueTerminatedType.)
+   RECURSE(Pipe, getElementType())
+   RECURSE(Atomic, getValueType())
+   STOP(BitInt)
+diff --git a/lib/ClangImporter/ImporterImpl.h b/lib/ClangImporter/ImporterImpl.h
+index 0c0948ba..257bb65e 100644
+--- a/lib/ClangImporter/ImporterImpl.h
++++ b/lib/ClangImporter/ImporterImpl.h
+@@ -65,6 +65,27 @@
+ #include <unordered_map>
+ #include <unordered_set>
+ #include <vector>
++#include "clang/APINotes/APINotesReader.h"
++#include "clang/Sema/Sema.h"
++
++namespace swift_llvm23 {
++/// Swift's clang has Sema::ProcessAPINotes(Module, IdentifierInfo, Loc) for
++/// macro constants. clang 23 finds API notes for a declaration by the header
++/// it is in (findAPINotes), so a macro takes the global-variable notes the same
++/// way.
++inline std::optional<clang::api_notes::GlobalVariableInfo>
++lookupMacroAPINotes(clang::Sema &S, const clang::Module *,
++                    const clang::IdentifierInfo *II, clang::SourceLocation Loc) {
++  if (!II || Loc.isInvalid())
++    return std::nullopt;
++  for (auto *Reader : S.APINotes.findAPINotes(Loc)) {
++    auto Info = Reader->lookupGlobalVariable(II->getName());
++    if (auto Selected = Info.getSelected())
++      return Info[*Selected].second;
++  }
++  return std::nullopt;
++}
++} // namespace swift_llvm23
+ 
+ namespace clang {
+ class APValue;
+@@ -3259,16 +3280,7 @@ getRedundantStableView(const clang::FunctionDecl *decl, ASTContext &ctx);
+ inline clang::QualType desugarIfBoundsAttributed(clang::QualType type) {
+   if (auto BAT = dyn_cast<clang::BoundsAttributedType>(type))
+     return BAT->desugar();
+-  if (auto VT = dyn_cast<clang::ValueTerminatedType>(type))
+-    return VT->desugar();
+-  if (auto AT = dyn_cast<clang::AttributedType>(type))
+-    switch (AT->getAttrKind()) {
+-      case clang::attr::PtrUnsafeIndexable:
+-      case clang::attr::PtrSingle:
+-        return AT->desugar();
+-      default:
+-        break;
+-    }
++  // clang 23 has no -fbounds-safety: no __terminated_by, __single or __unsafe_indexable types.
+   return type;
+ }
+ 
+@@ -3278,8 +3290,8 @@ inline clang::QualType desugarIfBoundsAttributed(clang::QualType type) {
+ /// The attribute is sugar in attribute-only mode, so it is lost when a
+ /// template argument is canonicalized, e.g. in `T *` with `T = int *__single`.
+ inline bool isSinglePointerType(clang::QualType type) {
+-  return type->isSinglePointerType() && !type->isValueTerminatedType() &&
+-         !type->isBoundsAttributedType();
++  (void)type; // clang 23 has no -fbounds-safety, so no __single pointers.
++  return false;
+ }
+ 
+ /// Option set enums are sometimes imported as typedefs which assign a name to
+diff --git a/lib/ClangImporter/SwiftDeclSynthesizer.cpp b/lib/ClangImporter/SwiftDeclSynthesizer.cpp
+index 25335fe0..3aab15f8 100644
+--- a/lib/ClangImporter/SwiftDeclSynthesizer.cpp
++++ b/lib/ClangImporter/SwiftDeclSynthesizer.cpp
+@@ -318,7 +318,6 @@ VarDecl *SwiftDeclSynthesizer::createConstant(Identifier name,
+   case clang::APValue::Struct:
+   case clang::APValue::Union:
+   case clang::APValue::Vector:
+-  case clang::APValue::Reflection:
+   case clang::APValue::Matrix:
+     llvm_unreachable("Unhandled APValue kind");
+ 
+@@ -3640,7 +3639,7 @@ synthesizeAvailabilityDomainPredicateBody(AbstractFunctionDecl *afd,
+   auto clangVarDecl = static_cast<const clang::VarDecl *>(context);
+   clang::ASTContext &clangCtx = clangVarDecl->getASTContext();
+   auto domainInfo =
+-      clangCtx.getFeatureAvailInfo(const_cast<clang::VarDecl *>(clangVarDecl));
++      swift_llvm23::getFeatureAvailInfo(clangCtx, const_cast<clang::VarDecl *>(clangVarDecl));
+   ASSERT(domainInfo.second.Call);
+ 
+   auto funcDecl = cast<FuncDecl>(afd);
+@@ -3916,7 +3915,7 @@ FuncDecl *SwiftDeclSynthesizer::makeAvailabilityDomainPredicate(
+   ASTContext &ctx = ImporterImpl.SwiftContext;
+   clang::ASTContext &clangCtx = var->getASTContext();
+   auto featureInfo =
+-      clangCtx.getFeatureAvailInfo(const_cast<clang::VarDecl *>(var));
++      swift_llvm23::getFeatureAvailInfo(clangCtx, const_cast<clang::VarDecl *>(var));
+ 
+   // If the decl doesn't represent and availability domain, skip it.
+   if (featureInfo.first.empty())
+diff --git a/lib/ClangImporter/SwiftifyDecl.cpp b/lib/ClangImporter/SwiftifyDecl.cpp
+index 1751f681..26f7d273 100644
+--- a/lib/ClangImporter/SwiftifyDecl.cpp
++++ b/lib/ClangImporter/SwiftifyDecl.cpp
+@@ -991,8 +991,6 @@ static StringRef getAttributeName(const clang::CountAttributedType *CAT) {
+       return "__sized_by";
+     case clang::CountAttributedType::SizedByOrNull:
+       return "__sized_by_or_null";
+-    case clang::CountAttributedType::EndedBy:
+-      llvm_unreachable("CountAttributedType cannot be ended_by");
+   }
+   llvm_unreachable("covered switch");
+ }
+diff --git a/lib/DependencyScan/ModuleDependencyScanner.cpp b/lib/DependencyScan/ModuleDependencyScanner.cpp
+index b621ddaf..aaf48a5a 100644
+--- a/lib/DependencyScan/ModuleDependencyScanner.cpp
++++ b/lib/DependencyScan/ModuleDependencyScanner.cpp
+@@ -30,6 +30,7 @@
+ #include "swift/Subsystems.h"
+ #include "clang/Basic/DiagnosticOptions.h"
+ #include "clang/CAS/IncludeTree.h"
++#include "clang/DependencyScanning/DependencyScannerImpl.h"
+ #include "clang/DependencyScanning/DependencyScanningUtils.h"
+ #include "clang/DependencyScanning/DependencyScanningWorker.h"
+ #include "clang/Frontend/CompilerInstance.h"
+@@ -267,7 +268,9 @@ public:
+     queryVisibleModules.push_back(std::move(moduleName));
+   }
+ 
+-  void finishQuery(StringRef moduleName, bool success) override {
++  // (Swift's clang calls this after each by-name query; on clang 23 the
++  // by-name loop below does.)
++  void finishQuery(StringRef moduleName, bool success) {
+     if (success) {
+       std::lock_guard<std::mutex> guard(resultAccessLock);
+       for (auto &deps : queryModuleDeps) {
+@@ -321,7 +324,7 @@ public:
+   ClangScanDiagnosticCapture(DiagnosticEngine &diags,
+                              ArrayRef<std::string> commandLine)
+       : diags(diags),
+-        diagOpts(clang::dependencies::createScanningDiagOptions(commandLine)),
++        diagOpts(clang::dependencies::createDiagOptions(commandLine)),
+         printer(bufferOS, *diagOpts) {}
+ 
+   clang::DiagnosticConsumer &getConsumer() { return printer; }
+@@ -469,8 +472,11 @@ ModuleDependencyScanningWorker::ModuleDependencyScanningWorker(
+     return std::move(*CASFS);
+   }();
+ 
++  // clang 23's tool scans through the service's file system; the local VFS
++  // only exists for a CAS-backed scan, which clang 23 does not do.
++  (void)LocalClangScanVFS;
+   clangScanningTool = std::make_unique<clang::tooling::DependencyScanningTool>(
+-      *globalScanningService.ClangScanningService, LocalClangScanVFS);
++      *globalScanningService.ClangScanningService);
+ }
+ 
+ SwiftModuleScannerQueryResult
+@@ -481,12 +487,47 @@ ModuleDependencyScanningWorker::scanFilesystemForSwiftModuleDependency(
+                                                      isTestableImport);
+ }
+ 
++namespace {
++/// Swift's clang has DependencyScanningTool::getByNameDependencies, which
++/// pulls module names from a callback and scans them with one compiler
++/// instance. clang 23 has the same through CompilerInstanceWithContext.
++/// \p onFinishQuery is called after each name, as Swift's clang does.
++bool getByNameDependencies(
++    clang::tooling::DependencyScanningTool &tool, StringRef cwd,
++    ArrayRef<std::string> commandLine, clang::DiagnosticConsumer &diags,
++    clang::dependencies::DependencyActionController &controller,
++    llvm::function_ref<std::optional<std::string>()> getNextName,
++    clang::dependencies::DependencyConsumer &consumer,
++    llvm::function_ref<void(StringRef, bool)> onFinishQuery = {}) {
++  auto instance =
++      clang::tooling::CompilerInstanceWithContext::initializeFromCommandline(
++          tool, cwd, commandLine, controller, diags);
++  if (!instance)
++    return false;
++  bool success = true;
++  while (auto name = getNextName()) {
++    bool found = instance->computeDependencies(*name, consumer, controller);
++    if (onFinishQuery)
++      onFinishQuery(*name, found);
++    success &= found;
++  }
++  return success;
++}
++
++std::unique_ptr<clang::dependencies::DependencyActionController>
++createActionController(
++    clang::dependencies::LookupModuleOutputCallback lookupModuleOutput) {
++  return std::make_unique<clang::dependencies::CallbackActionController>(
++      std::move(lookupModuleOutput));
++}
++} // namespace
++
+ bool ModuleDependencyScanningWorker::checkClangCompilerInstanceSetup(
+     LookupModuleOutputCallback lookupModuleCallback) {
+   ClangScanDiagnosticCapture diagCapture(*workerDiagnosticEngine,
+                                          clangScanningModuleCommandLineArgs);
+   auto controller =
+-      clangScanningTool->createActionController(lookupModuleCallback);
++      createActionController(lookupModuleCallback);
+ 
+   // No query runs, so the consumer receives nothing. It keeps a reference to
+   // the set of already-seen modules, so the set must outlive it.
+@@ -499,9 +540,10 @@ bool ModuleDependencyScanningWorker::checkClangCompilerInstanceSetup(
+     return std::nullopt;
+   };
+ 
+-  bool success = clangScanningTool->getByNameDependencies(
+-      clangScanningWorkingDirectoryPath, clangScanningModuleCommandLineArgs,
+-      diagCapture.getConsumer(), *controller, noModuleNames, depConsumer);
++  bool success = getByNameDependencies(
++      *clangScanningTool, clangScanningWorkingDirectoryPath,
++      clangScanningModuleCommandLineArgs, diagCapture.getConsumer(),
++      *controller, noModuleNames, depConsumer);
+   diagCapture.finishScan(success);
+   return success;
+ }
+@@ -517,7 +559,7 @@ bool ModuleDependencyScanningWorker::drainClangModuleQueries(
+                                          clangScanningModuleCommandLineArgs);
+ 
+   auto controller =
+-      clangScanningTool->createActionController(lookupModuleCallback);
++      createActionController(lookupModuleCallback);
+ 
+   AggregatingDependencyConsumer depConsumer(
+       alreadySeenModules, discoveredDependencyInfos, visibleModules,
+@@ -528,9 +570,11 @@ bool ModuleDependencyScanningWorker::drainClangModuleQueries(
+   // The by-name API is a drain: it pulls names from the callback
+   // getNextModuleName until the names are exhausted, reusing one Clang
+   // compiler instance for all of them.
+-  bool success = clangScanningTool->getByNameDependencies(
+-      clangScanningWorkingDirectoryPath, clangScanningModuleCommandLineArgs,
+-      diagCapture.getConsumer(), *controller, getNextModuleName, depConsumer);
++  bool success = getByNameDependencies(
++      *clangScanningTool, clangScanningWorkingDirectoryPath,
++      clangScanningModuleCommandLineArgs, diagCapture.getConsumer(),
++      *controller, getNextModuleName, depConsumer,
++      [&](StringRef name, bool found) { depConsumer.finishQuery(name, found); });
+ 
+   // The compiler instance setup should be checked already. This check catches
+   // the rare situation where the setup succeeded when the scanner was created
+@@ -548,7 +592,7 @@ ModuleDependencyScanningWorker::scanFilesystemForClangModuleDependency(
+   ClangScanDiagnosticCapture diagCapture(*workerDiagnosticEngine,
+                                          clangScanningModuleCommandLineArgs);
+   auto controller =
+-      clangScanningTool->createActionController(lookupModuleOutput);
++      createActionController(lookupModuleOutput);
+ 
+   clang::dependencies::FullDependencyConsumer depConsumer(alreadySeenModules);
+ 
+@@ -563,9 +607,10 @@ ModuleDependencyScanningWorker::scanFilesystemForClangModuleDependency(
+     return moduleName.str().str();
+   };
+ 
+-  bool success = clangScanningTool->getByNameDependencies(
+-      clangScanningWorkingDirectoryPath, clangScanningModuleCommandLineArgs,
+-      diagCapture.getConsumer(), *controller, getNextName, depConsumer);
++  bool success = getByNameDependencies(
++      *clangScanningTool, clangScanningWorkingDirectoryPath,
++      clangScanningModuleCommandLineArgs, diagCapture.getConsumer(),
++      *controller, getNextName, depConsumer);
+   diagCapture.finishQuery(moduleName.str(), success);
+   if (!success)
+     return std::nullopt;
+@@ -613,6 +658,7 @@ ModuleDependencyScanningWorker::scanHeaderDependenciesOfSwiftModule(
+ llvm::StringMap<std::string>
+ ModuleDependencyScanningWorker::findClangModuleMapFiles(
+     ArrayRef<StringRef> moduleNames) {
++#if SWIFT_LLVM_FORK
+   auto controller = clangScanningTool->createActionController(
+       clang::dependencies::CallbackActionController::
+           lookupUnreachableModuleOutput);
+@@ -625,6 +671,13 @@ ModuleDependencyScanningWorker::findClangModuleMapFiles(
+   if (!moduleMapFiles)
+     return {};
+   return std::move(*moduleMapFiles);
++#else
++  // clang 23 cannot look up module maps by name. Validating a prior scan cache
++  // then skips the "module map moved" check for Clang modules (it still checks
++  // their files).
++  (void)moduleNames;
++  return {};
++#endif
+ }
+ 
+ template <bool CountLookup, typename Function, typename... Args>
+@@ -879,8 +932,8 @@ ModuleDependencyScanner::ModuleDependencyScanner(
+                      ? llvm::hardware_concurrency().compute_thread_count()
+                      : 1),
+       ScanningThreadPool(llvm::hardware_concurrency(NumThreads)),
+-      CAS(ScanningService.ClangScanningService->getCAS()),
+-      ActionCache(ScanningService.ClangScanningService->getActionCache()),
++      CAS(nullptr),         // clang 23 scans without a CAS
++      ActionCache(nullptr),
+       ShareClangCompilerInstance(ShareClangCompilerInstance) {
+   // Setup prefix mapping.
+   auto &ScannerPrefixMapper =
+@@ -1981,8 +2034,10 @@ void ModuleDependencyScanner::resolveHeaderDependenciesForModule(
+ 
+           auto targetModuleInfo = DependencyCache.findKnownDependency(moduleID);
+           if (targetModuleInfo.isTextualSwiftModule()) {
++#if SWIFT_LLVM_FORK // clang 23 makes no include trees
+             if (auto TreeID = headerScanResult->IncludeTreeID)
+               includeTreeID = TreeID;
++#endif
+             ClangImporter::getBridgingHeaderOptions(
+                 ScanASTContext, *headerScanResult, bridgingHeaderCommandLine);
+           }
+@@ -2397,8 +2452,10 @@ llvm::Error ModuleDependencyScanner::performBridgingHeaderChaining(
+                                              bridgedDependencyIDs.end());
+ 
+         // Update visible module set
++#if SWIFT_LLVM_FORK // clang 23 makes no include trees
+         if (auto TreeID = headerScanResult->IncludeTreeID)
+           includeTreeID = TreeID;
++#endif
+         ClangImporter::getBridgingHeaderOptions(
+             ScanASTContext, *headerScanResult, bridgingHeaderCommandLine);
+ 
+@@ -2543,13 +2600,17 @@ ModuleDependencyInfo ModuleDependencyScanner::bridgeClangModuleDependency(
+ 
+   auto invocation = clangModuleDep.getUnderlyingCompilerInvocation();
+   // Clear some options from clang scanner.
++#if SWIFT_LLVM_FORK // clang 23 has no cache keys or prefix mappings
+   invocation.getMutFrontendOpts().ModuleCacheKeys.clear();
+   invocation.getMutFrontendOpts().PathPrefixMappings.clear();
++#endif
+   invocation.getMutFrontendOpts().OutputFile.clear();
+ 
++#if SWIFT_LLVM_FORK // clang 23 has no CAS options
+   // Reset CASOptions since that should be coming from swift.
+   invocation.getMutCASOpts() = clang::CASOptions();
+   invocation.getMutFrontendOpts().CASIncludeTreeID.clear();
++#endif
+ 
+   if (!ScanASTContext.CASOpts.EnableCaching) {
+     auto &overlayFiles = invocation.getMutHeaderSearchOpts().VFSOverlayFiles;
+@@ -2588,8 +2649,12 @@ ModuleDependencyInfo ModuleDependencyScanner::bridgeClangModuleDependency(
+   auto clangArgs = invocation.getCC1CommandLine();
+   llvm::for_each(clangArgs, addClangArg);
+ 
++#if SWIFT_LLVM_FORK
+   std::string IncludeTree =
+       clangModuleDep.IncludeTreeID ? *clangModuleDep.IncludeTreeID : "";
++#else
++  std::string IncludeTree; // clang 23 makes no include trees
++#endif
+ 
+   ScanASTContext.CASOpts.enumerateCASConfigurationFlags(
+       [&](StringRef Arg) { swiftArgs.push_back(Arg.str()); });
+@@ -2612,7 +2677,12 @@ ModuleDependencyInfo ModuleDependencyScanner::bridgeClangModuleDependency(
+   auto bridgedDependencyInfo = ModuleDependencyInfo::forClangModule(
+       pcmPath, mappedPCMPath, clangModuleDep.ClangModuleMapFile,
+       clangModuleDep.ID.ContextHash, swiftArgs, fileDeps,
+-      clangModuleDep.DirectoryDeps, LinkLibraries, IncludeTree,
++#if SWIFT_LLVM_FORK
++      clangModuleDep.DirectoryDeps,
++#else
++      /*directoryDeps (clang 23 reports none)=*/{},
++#endif
++      LinkLibraries, IncludeTree,
+       /*module-cache-key*/ "", clangModuleDep.IsSystem);
+   bridgedDependencyInfo.setLibraryLevel(
+       clangModuleDep.ModuleMapIsPrivate
+diff --git a/lib/Driver/WebAssemblyToolChains.cpp b/lib/Driver/WebAssemblyToolChains.cpp
+index e7bd1eaf..8d161321 100644
+--- a/lib/Driver/WebAssemblyToolChains.cpp
++++ b/lib/Driver/WebAssemblyToolChains.cpp
+@@ -184,7 +184,10 @@ toolchains::WebAssembly::constructInvocation(const DynamicLinkJobAction &job,
+   // WebAssembly doesn't reserve low addresses But without "extra inhabitants"
+   // of the pointer representation, runtime performance and memory footprint are
+   // worse. So assume that compiler driver uses wasm-ld and --global-base=4096
+-  // to reserve low 4KB.
++  // to reserve low 4KB. The stack goes after the data (wasm-ld puts it first by
++  // default), as swift-driver has it.
++  Arguments.push_back("-Xlinker");
++  Arguments.push_back("--no-stack-first");
+   Arguments.push_back("-Xlinker");
+   Arguments.push_back(context.Args.MakeArgString(
+       Twine("--global-base=") +
+@@ -194,6 +197,12 @@ toolchains::WebAssembly::constructInvocation(const DynamicLinkJobAction &job,
+       Twine("--table-base=") +
+       std::to_string(SWIFT_ABI_WASM32_LEAST_VALID_POINTER)));
+ 
++  // A stack a little larger than wasm-ld's 64KB, as swift-driver sets.
++  Arguments.push_back("-Xlinker");
++  Arguments.push_back("-z");
++  Arguments.push_back("-Xlinker");
++  Arguments.push_back("stack-size=131072");
++
+   // These custom arguments should be right before the object file at the end.
+   context.Args.AddAllArgs(Arguments, options::OPT_linker_option_Group);
+   context.Args.AddAllArgs(Arguments, options::OPT_Xlinker);
+diff --git a/lib/DriverTool/autolink_extract_main.cpp b/lib/DriverTool/autolink_extract_main.cpp
+index 308cadfe..966a8f17 100644
+--- a/lib/DriverTool/autolink_extract_main.cpp
++++ b/lib/DriverTool/autolink_extract_main.cpp
+@@ -168,6 +168,23 @@ static bool extractLinkerFlags(const llvm::object::Binary *Bin,
+     return extractLinkerFlagsFromObjectFile(ObjectFile, LinkerFlags, SwiftRuntimeLibraries, Instance);
+   } else if (auto *ObjectFile =
+                  llvm::dyn_cast<llvm::object::WasmObjectFile>(Bin)) {
++    // LLVM 23 puts the entries in a data segment of that name, which is not a
++    // section of a Wasm object file.
++    for (const llvm::object::WasmSegment &Segment : ObjectFile->dataSegments()) {
++      if (Segment.Data.Name != ".swift1_autolink_entries")
++        continue;
++      llvm::StringRef Data(reinterpret_cast<const char *>(Segment.Data.Content.data()),
++                           Segment.Data.Content.size());
++      llvm::SmallVector<llvm::StringRef, 4> SplitFlags;
++      Data.split(SplitFlags, llvm::StringRef("\0", 1), -1, /*KeepEmpty=*/false);
++      for (const auto &Flag : SplitFlags) {
++        auto RuntimeLibEntry = SwiftRuntimeLibraries.find(Flag.str());
++        if (RuntimeLibEntry == SwiftRuntimeLibraries.end())
++          LinkerFlags.emplace_back(Flag.str());
++        else
++          RuntimeLibEntry->second = true;
++      }
++    }
+     return extractLinkerFlagsFromObjectFile(ObjectFile, LinkerFlags, SwiftRuntimeLibraries, Instance);
+   } else if (auto *Archive = llvm::dyn_cast<llvm::object::Archive>(Bin)) {
+     llvm::Error Error = llvm::Error::success();
+diff --git a/lib/DriverTool/driver.cpp b/lib/DriverTool/driver.cpp
+index 705339c1..eec89713 100644
+--- a/lib/DriverTool/driver.cpp
++++ b/lib/DriverTool/driver.cpp
+@@ -48,6 +48,7 @@
+ 
+ #include <csignal>
+ #include <memory>
++#include <mutex>
+ #include <stdlib.h>
+ 
+ #if defined(_WIN32)
+@@ -186,6 +187,11 @@ static bool shouldDisallowNewDriver(DiagnosticEngine &diags,
+     return true;
+   }
+ 
++  // Inside an app there is no other program to forward to: this driver runs
++  // the jobs itself (see SWIFT_JOBS_IN_PROCESS).
++  if (SWIFT_JOBS_IN_PROCESS)
++    return true;
++
+   // If user specified using the old driver, don't forward.
+   if (llvm::find_if(argv, [&](const char* arg) {
+     return StringRef(arg) == disableArg;
+@@ -370,7 +376,13 @@ static int run_driver(StringRef ExecName,
+                        const ArrayRef<const char *> originalArgv) {
+   // This is done here and not done in FrontendTool.cpp, because
+   // FrontendTool.cpp is linked to tools, which don't use swift modules.
++#if SWIFT_JOBS_IN_PROCESS
++  // The driver and its jobs, and later commands, run in this one process: register the Swift classes once.
++  static std::once_flag initialized;
++  std::call_once(initialized, initializeSwiftModules);
++#else
+   initializeSwiftModules();
++#endif
+ 
+   bool isRepl = false;
+ 
+@@ -380,7 +392,10 @@ static int run_driver(StringRef ExecName,
+     StringRef FirstArg(argv[1]);
+ 
+     if (FirstArg == "-frontend") {
++#if !SWIFT_JOBS_IN_PROCESS
++      // (Rerunning means a new process; and each run here would add a handler.)
+       registerSILPassCrashRerunHandler(argv, originalArgv);
++#endif
+       return performFrontend(
+           llvm::ArrayRef(argv.data() + 2, argv.data() + argv.size()), argv[0],
+           (void *)(intptr_t)getExecutablePath);
+@@ -596,7 +611,9 @@ int swift::mainEntry(int argc_, const char **argv_) {
+   // Set SIGINT to the default handler, ensuring we exit. This needs to be set
+   // before PROGRAM_START/INITIALIZE_LLVM since LLVM will set its own signal
+   // handler that does some cleanup before delegating to the original handler.
+-  std::signal(SIGINT, SIG_DFL);
++  // (Not inside an app, whose signals are its own.)
++  if (!SWIFT_JOBS_IN_PROCESS)
++    std::signal(SIGINT, SIG_DFL);
+ #endif
+   // Expand any response files in the command line argument vector - arguments
+   // may be passed through response files in the event of command line length
+diff --git a/lib/DriverTool/sil_llvm_gen_main.cpp b/lib/DriverTool/sil_llvm_gen_main.cpp
+index 81514071..5b138f66 100644
+--- a/lib/DriverTool/sil_llvm_gen_main.cpp
++++ b/lib/DriverTool/sil_llvm_gen_main.cpp
+@@ -479,7 +479,6 @@ int sil_llvm_gen_main(ArrayRef<const char *> argv, void *MainAddr) {
+     if (!generatedMod)
+       return 1;
+ 
+-    generatedMod.getModule()->renumberMetadataForAssembly();
+     generatedMod.getModule()->print(*outFile, nullptr);
+     return 0;
+   }
+diff --git a/lib/DriverTool/swift_cache_tool_main.cpp b/lib/DriverTool/swift_cache_tool_main.cpp
+index 39437ab0..4b54e856 100644
+--- a/lib/DriverTool/swift_cache_tool_main.cpp
++++ b/lib/DriverTool/swift_cache_tool_main.cpp
+@@ -39,6 +39,10 @@ using namespace swift;
+ using namespace llvm::opt;
+ using namespace llvm::cas;
+ 
++// swift-cache-tool works on the compilation cache (a CAS), which needs Swift's
++// LLVM; on LLVM 23 it only says so.
++#if SWIFT_LLVM_FORK
++
+ namespace {
+ 
+ enum class SwiftCacheToolAction {
+@@ -65,12 +69,25 @@ enum ID {
+ #undef OPTION
+ };
+ 
+-#define OPTTABLE_CODE
++// LLVM 23's TableGen emits the tables separately (no OPTTABLE_CODE).
++#define OPTTABLE_STR_TABLE_CODE
++#include "SwiftCacheToolOptions.inc"
++#undef OPTTABLE_STR_TABLE_CODE
++
++#define OPTTABLE_PREFIXES_TABLE_CODE
++#include "SwiftCacheToolOptions.inc"
++#undef OPTTABLE_PREFIXES_TABLE_CODE
++
++static const OptTable::Info InfoTable[] = {
++#define OPTION(...) LLVM_CONSTRUCT_OPT_INFO(__VA_ARGS__),
+ #include "SwiftCacheToolOptions.inc"
++#undef OPTION
++};
+ 
+-class CacheToolOptTable : public llvm::opt::OptTable {
++class CacheToolOptTable : public llvm::opt::GenericOptTable {
+ public:
+-  CacheToolOptTable() : OptTable(optionTables()) {}
++  CacheToolOptTable()
++      : GenericOptTable(OptionStrTable, OptionPrefixesTable, InfoTable) {}
+ };
+ 
+ class SwiftCacheToolInvocation {
+@@ -587,8 +604,18 @@ int SwiftCacheToolInvocation::printCompileCacheKey() {
+   return 0;
+ }
+ 
++#endif // SWIFT_LLVM_FORK
++
+ int swift_cache_tool_main(ArrayRef<const char *> Args, const char *Argv0,
+                           void *MainAddr) {
++#if !SWIFT_LLVM_FORK
++  (void)Args;
++  (void)MainAddr;
++  llvm::errs() << Argv0
++               << ": the compilation cache needs Swift's LLVM; this compiler "
++                  "is built on LLVM 23 without it\n";
++  return EXIT_FAILURE;
++#else
+   INITIALIZE_LLVM();
+ 
+   SwiftCacheToolInvocation Invocation(
+@@ -601,4 +628,5 @@ int swift_cache_tool_main(ArrayRef<const char *> Args, const char *Argv0,
+     return EXIT_FAILURE;
+ 
+   return EXIT_SUCCESS;
++#endif
+ }
+diff --git a/lib/DriverTool/swift_llvm_opt_main.cpp b/lib/DriverTool/swift_llvm_opt_main.cpp
+index ce339baa..2dae1484 100644
+--- a/lib/DriverTool/swift_llvm_opt_main.cpp
++++ b/lib/DriverTool/swift_llvm_opt_main.cpp
+@@ -234,7 +234,7 @@ int swift_llvm_opt_main(ArrayRef<const char *> argv, void *MainAddr) {
+     // to false above so we shouldn't necessarily need to check whether or not the
+     // option has been enabled.
+     PTO.LoopUnrolling = true;
+-    llvm::PassBuilder PB(M->getContext(), TM.get(), PTO, P, &PIC);
++    llvm::PassBuilder PB(TM.get(), PTO, P, &PIC); // LLVM 23's form
+ 
+     PB.registerPipelineParsingCallback(
+                 [ModuleTriple](StringRef Name, llvm::ModulePassManager &PM,
+@@ -291,8 +291,7 @@ int swift_llvm_opt_main(ArrayRef<const char *> argv, void *MainAddr) {
+     }
+     MPM.addPass(llvm::PrintModulePass(Out.get()->os(), "",
+                                       /*ShouldPreserveUseListOrder=*/false,
+-                                      /*EmitSummaryIndex=*/false,
+-                                      /*ShouldRenumberMetadata=*/true));
++                                      /*EmitSummaryIndex=*/false));
+     MPM.run(*M, MAM);
+   }
+ 
+diff --git a/lib/Frontend/CASOutputBackends.cpp b/lib/Frontend/CASOutputBackends.cpp
+index eaa1fdf5..1333498c 100644
+--- a/lib/Frontend/CASOutputBackends.cpp
++++ b/lib/Frontend/CASOutputBackends.cpp
+@@ -10,6 +10,7 @@
+ //
+ //===----------------------------------------------------------------------===//
+ 
++#include "llvm/Support/VirtualOutputBackends.h"
+ #include "swift/Frontend/CASOutputBackends.h"
+ 
+ #include "swift/Basic/FileTypes.h"
+@@ -133,8 +134,15 @@ Expected<std::unique_ptr<OutputFileImpl>>
+ SwiftCASOutputBackend::createFileImpl(StringRef ResolvedPath,
+                                       std::optional<OutputConfig> Config) {
+   // Uncached output kinds are only written on disk.
+-  if (!isCachedOutput(ResolvedPath))
+-    return createFileOnDisk(ResolvedPath, Config);
++  if (!isCachedOutput(ResolvedPath)) {
++    // LLVM 23 has no OutputBackend::createFileOnDisk; take the file an
++    // on-disk backend makes.
++    auto File = llvm::makeIntrusiveRefCnt<llvm::vfs::OnDiskOutputBackend>()
++                    ->createFile(ResolvedPath, Config);
++    if (!File)
++      return File.takeError();
++    return File->takeImpl();
++  }
+   return CASExportingOutputBackend::createFileImpl(ResolvedPath, Config);
+ }
+ 
+diff --git a/lib/Frontend/CachingUtils.cpp b/lib/Frontend/CachingUtils.cpp
+index 014fa45e..75850e5c 100644
+--- a/lib/Frontend/CachingUtils.cpp
++++ b/lib/Frontend/CachingUtils.cpp
+@@ -324,11 +324,18 @@ static bool replayCachedCompilerOutputsImpl(
+       }
+ 
+       if (UseCASBackend && Output.Kind == file_types::ID::TY_Object) {
++#if SWIFT_LLVM_FORK
+         auto Schema = std::make_unique<llvm::mccasformats::v1::MCSchema>(CAS);
+         if (auto E = Schema->serializeObjectFile(Output.Proxy, *File)) {
+           Diag.diagnose(SourceLoc(), diag::error_mccas, toString(std::move(E)));
+           return false;
+         }
++#else
++        // MCCAS object files need Swift's LLVM.
++        Diag.diagnose(SourceLoc(), diag::error_mccas,
++                      "MCCAS needs Swift's LLVM");
++        return false;
++#endif
+       } else if (Output.Kind == file_types::ID::TY_Dependencies) {
+         if (emitMakeDependenciesFromSerializedBuffer(
+                 Output.Proxy.getData(), *File, Opts, Output.Input, Diag)) {
+diff --git a/lib/Frontend/CompileJobCacheResult.cpp b/lib/Frontend/CompileJobCacheResult.cpp
+index a9e41911..1353dce3 100644
+--- a/lib/Frontend/CompileJobCacheResult.cpp
++++ b/lib/Frontend/CompileJobCacheResult.cpp
+@@ -37,19 +37,13 @@ Error CompileJobCacheResult::forEachOutput(
+ 
+ Error CompileJobCacheResult::forEachLoadedOutput(
+     llvm::function_ref<Error(Output, std::optional<ObjectProxy>)> Callback) {
+-  // Kick-off materialization for all outputs concurrently.
+-  SmallVector<std::future<AsyncProxyValue>, 4> FutureOutputs;
+-  size_t Count = getNumOutputs();
+-  for (size_t I = 0; I < Count; ++I) {
+-    ObjectRef Ref = getOutputObject(I);
+-    FutureOutputs.push_back(getCAS().getProxyFuture(Ref));
+-  }
+-
+-  // Make sure all the outputs have materialized.
++  // Load every output. (LLVM 23's ObjectStore has no asynchronous loads, so
++  // they are loaded one by one.)
+   std::optional<Error> OccurredError;
+   SmallVector<std::optional<ObjectProxy>, 4> Outputs;
+-  for (auto &FutureOutput : FutureOutputs) {
+-    auto Obj = FutureOutput.get().take();
++  size_t Count = getNumOutputs();
++  for (size_t I = 0; I < Count; ++I) {
++    auto Obj = getCAS().getProxy(getOutputObject(I));
+     if (!Obj) {
+       if (!OccurredError)
+         OccurredError = Obj.takeError();
+diff --git a/lib/Frontend/CompilerInvocation.cpp b/lib/Frontend/CompilerInvocation.cpp
+index fd0d2698..20a9f64c 100644
+--- a/lib/Frontend/CompilerInvocation.cpp
++++ b/lib/Frontend/CompilerInvocation.cpp
+@@ -4659,7 +4659,7 @@ ParseIRGenArgs(IRGenOptions &Opts, ArgList &Args, DiagnosticEngine &Diags,
+   // binaries.
+   if (Opts.shouldOptimize() &&
+       Opts.DebugInfoLevel >= IRGenDebugInfoLevel::ASTTypes &&
+-      Triple.supportsDebugEntryValues())
++      swift_llvm23::supportsDebugEntryValues(Triple))
+     Opts.DebugCallsiteInfo = true;
+ 
+   if (Args.hasArg(OPT_mergeable_symbols))
+diff --git a/lib/Frontend/Frontend.cpp b/lib/Frontend/Frontend.cpp
+index a6b36b59..154b96c9 100644
+--- a/lib/Frontend/Frontend.cpp
++++ b/lib/Frontend/Frontend.cpp
+@@ -313,6 +313,7 @@ std::string CompilerInstance::getModuleScanningHash() const {
+                                     ? std::string(forcedDependencyScanVersion)
+                                     : version::getSwiftFullVersion();
+ 
++#if SWIFT_LLVM_FORK
+   // Include ImplicitModulesValidationKeys to invalidate the serialized scanner
+   // cache when they change.
+   const auto &clangValidationKeys = getASTContext()
+@@ -320,6 +321,10 @@ std::string CompilerInstance::getModuleScanningHash() const {
+                                         ->getClangInstance()
+                                         .getHeaderSearchOpts()
+                                         .ImplicitModulesValidationKeys;
++#else
++  // clang 23 has no ImplicitModulesValidationKeys.
++  const std::vector<std::string> clangValidationKeys;
++#endif
+ 
+   auto Code = hash_combine(
+       compilerVersion,
+diff --git a/lib/FrontendTool/FrontendTool.cpp b/lib/FrontendTool/FrontendTool.cpp
+index d93b4a60..6212dc9f 100644
+--- a/lib/FrontendTool/FrontendTool.cpp
++++ b/lib/FrontendTool/FrontendTool.cpp
+@@ -2543,6 +2543,7 @@ static bool generateCode(CompilerInstance &Instance, StringRef OutputFilename,
+   std::unique_ptr<llvm::TargetMachine> TargetMachine = createTargetMachine(
+       opts, Instance.getASTContext(), Instance.getSharedCASInstance());
+ 
++#if SWIFT_LLVM_FORK // LLVM 23 has no CAS object backend.
+   if (Instance.getInvocation().getCASOptions().EnableCaching &&
+       opts.UseCASBackend)
+     TargetMachine->Options.MCOptions.ResultCallBack =
+@@ -2553,6 +2554,7 @@ static bool generateCode(CompilerInstance &Instance, StringRef OutputFilename,
+ 
+       return llvm::Error::success();
+     };
++#endif
+ 
+   // Free up some compiler resources now that we have an IRModule.
+   freeASTContextIfPossible(Instance);
+diff --git a/lib/IRGen/GenCall.cpp b/lib/IRGen/GenCall.cpp
+index 3046bdcd..5d7b35c7 100644
+--- a/lib/IRGen/GenCall.cpp
++++ b/lib/IRGen/GenCall.cpp
+@@ -536,9 +536,10 @@ void IRGenModule::addSwiftSelfAttributes(llvm::AttributeList &attrs,
+ 
+ void IRGenModule::addSwiftCoroAttributes(llvm::AttributeList &attrs,
+                                          unsigned argIndex) {
+-  llvm::AttrBuilder b(getLLVMContext());
+-  b.addAttribute(llvm::Attribute::SwiftCoro);
+-  attrs = attrs.addParamAttributes(this->getLLVMContext(), argIndex, b);
++  // Upstream LLVM 23 has no swiftcoro attribute; without swiftcorocc (never
++  // used here) the allocator parameter needs none.
++  (void)attrs;
++  (void)argIndex;
+ }
+ 
+ void IRGenModule::addSwiftErrorAttributes(llvm::AttributeList &attrs,
+@@ -1349,9 +1350,7 @@ namespace {
+       case clang::BuiltinType::Void:
+         llvm_unreachable("bare void type in ABI lowering");
+ 
+-      // std::meta::info is a consteval-only type and is never imported.
+-      case clang::BuiltinType::MetaInfo:
+-        llvm_unreachable("consteval-only type in ABI lowering");
++      // (clang 23 has no std::meta::info.)
+ 
+       // We should never see the OpenCL builtin types at all.
+       case clang::BuiltinType::OCLClkEvent:
+@@ -1395,13 +1394,11 @@ namespace {
+         llvm_unreachable("HLSL intangible type in ABI lowering");
+ 
+       // We should never see HLSL packed types at all.
+-#define HLSL_PACKED_TYPE(Name, Id, SingletonId) case clang::BuiltinType::Id:
+-#include "clang/Basic/HLSLPackedTypes.def"
++    // (clang 23 has no HLSL packed types.)
+         llvm_unreachable("HLSL packed type in ABI lowering");
+ 
+       // We should never see SPIRV opaque types at all.
+-#define SPIRV_TYPE(Name, Id, SingletonId) case clang::BuiltinType::Id:
+-#include "clang/Basic/SPIRVTypes.def"
++    // (clang 23 has no SPIR-V types.)
+         llvm_unreachable("SPIRV type in ABI lowering");
+ 
+       // Handle all the integer types as opaque values.
+@@ -1729,10 +1726,10 @@ void SignatureExpansion::expandExternalSignatureTypes() {
+   auto &FI = isCXXMethod ?
+       clang::CodeGen::arrangeCXXMethodCall(IGM.ClangCodeGen->CGM(),
+           clangResultTy, paramTys, extInfo, {},
+-          clang::CodeGen::RequiredArgs::All, /*CallerFD=*/nullptr) :
++          clang::CodeGen::RequiredArgs::All) :
+       clang::CodeGen::arrangeFreeFunctionCall(IGM.ClangCodeGen->CGM(),
+           clangResultTy, paramTys, extInfo, {},
+-          clang::CodeGen::RequiredArgs::All, /*CallerFD=*/nullptr);
++          clang::CodeGen::RequiredArgs::All);
+   ForeignInfo.ClangInfo = &FI;
+ 
+   assert(FI.arg_size() == paramTys.size() &&
+@@ -5404,8 +5401,10 @@ void irgen::emitYieldOnce2CoroutineEntry(IRGenFunction &IGF,
+   auto allocFrameFn = IGF.IGM.getOpaquePtr(getCoroAllocFrameFn(IGF.IGM));
+   auto deallocFrameFn = IGF.IGM.getOpaquePtr(getCoroDeallocFrameFn(IGF.IGM));
+   auto *typeID = IGF.getMallocTypeId();
++  llvm::report_fatal_error("callee-allocated coroutines (CoroutineAccessors) need Swift's LLVM: "
++                             "upstream LLVM 23 has no swiftcorocc or its coroutine intrinsics");
+   emitRetconCoroutineEntry(
+-      IGF, fnType, buffer, llvm::Intrinsic::coro_id_retcon_once_dynamic,
++      IGF, fnType, buffer, llvm::Intrinsic::coro_id_retcon_once,
+       Size(uint32_t(-1)) /*dynamic-to-IRGen size*/,
+       IGF.IGM.getCoroStaticFrameAlignment(), {cfp, allocator}, allocFn,
+       deallocFn, {allocFrameFn, deallocFrameFn, typeID});
+diff --git a/lib/IRGen/GenClangDecl.cpp b/lib/IRGen/GenClangDecl.cpp
+index 806e9f47..c4de0524 100644
+--- a/lib/IRGen/GenClangDecl.cpp
++++ b/lib/IRGen/GenClangDecl.cpp
+@@ -231,8 +231,8 @@ clang::Decl *getDeclWithExecutableCode(clang::Sema &clangSema,
+     // If this is a defaulted comparison op, we will have body once we define
+     // it.
+     if (fd->isDefaulted() && !fd->isDeleted() &&
+-        fd->getDefaultedComparisonKind() !=
+-            clang::DefaultedComparisonKind::None)
++        clangSema.getDefaultedComparisonKind(fd) !=
++            clang::Sema::DefaultedComparisonKind::None)
+       return fd;
+   } else if (auto vd = dyn_cast<clang::VarDecl>(decl)) {
+     clang::VarDecl *initializingDecl = vd->getInitializingDeclaration();
+@@ -321,8 +321,8 @@ void IRGenModule::emitClangDecl(const clang::Decl *decl) {
+       // have a body until explicitly defined. Define them here.
+       if (fn->isDefaulted() && !fn->isDeleted() &&
+           !fn->doesThisDeclarationHaveABody()) {
+-        auto DCK = fn->getDefaultedComparisonKind();
+-        if (DCK != clang::DefaultedComparisonKind::None)
++        auto DCK = clangSema.getDefaultedComparisonKind(fn);
++        if (DCK != clang::Sema::DefaultedComparisonKind::None)
+           clangSema.DefineDefaultedComparison(fn->getLocation(), fn, DCK);
+       }
+ 
+diff --git a/lib/IRGen/GenCoro.cpp b/lib/IRGen/GenCoro.cpp
+index c3b0a5d9..6a153876 100644
+--- a/lib/IRGen/GenCoro.cpp
++++ b/lib/IRGen/GenCoro.cpp
+@@ -935,11 +935,9 @@ llvm::Constant *getCoroAllocFn(AllocationKind kind, IRGenModule &IGM) {
+             auto *alloca =
+                 IGF.Builder.IRBuilderBase::CreateAlloca(IGF.IGM.Int8Ty, size);
+             alloca->setAlignment(llvm::Align(MaximumAlignment));
+-            auto *retPopless = IGF.Builder.CreateIntrinsicWithoutFolding(
+-                IGF.IGM.VoidTy, llvm::Intrinsic::ret_popless, {});
+-            retPopless->setTailCallKind(
+-                llvm::CallInst::TailCallKind::TCK_MustTail);
+-            IGF.Builder.CreateRet(alloca);
++            // Only with swiftcorocc, which upstream LLVM 23 lacks.
++            (void)alloca;
++            llvm::report_fatal_error("llvm.ret.popless needs Swift's LLVM");
+           });
+         }
+         auto fnPtr = allocator.getAllocate(kind);
+diff --git a/lib/IRGen/GenOpaque.cpp b/lib/IRGen/GenOpaque.cpp
+index b5076372..0e0f6954 100644
+--- a/lib/IRGen/GenOpaque.cpp
++++ b/lib/IRGen/GenOpaque.cpp
+@@ -811,13 +811,11 @@ StackAddress IRGenFunction::emitDynamicAlloca(llvm::Type *eltTy,
+ 
+     // Allocate memory.  This produces an abstract token.
+     llvm::SmallVector<llvm::Value *, 4> args = {byteCount, alignment};
+-    if (mallocTypeId) {
+-      args.push_back(mallocTypeId);
+-    }
++    if (mallocTypeId) // Only for callee-allocated coroutine frames.
++      llvm::report_fatal_error("callee-allocated coroutines (CoroutineAccessors) need Swift's LLVM: "
++                             "upstream LLVM 23 has no swiftcorocc or its coroutine intrinsics");
+     auto *allocToken = Builder.CreateIntrinsicCall(
+-        mallocTypeId ? llvm::Intrinsic::coro_alloca_alloc_frame
+-                     : llvm::Intrinsic::coro_alloca_alloc,
+-        {IGM.SizeTy}, args);
++        llvm::Intrinsic::coro_alloca_alloc, {IGM.SizeTy}, args);
+ 
+     // Get the allocation result.
+     auto ptr = Builder.CreateIntrinsicCall(llvm::Intrinsic::coro_alloca_get,
+@@ -896,10 +894,10 @@ void IRGenFunction::emitDeallocateDynamicAlloca(StackAddress address,
+ #endif
+       return;
+     }
+-    Builder.CreateIntrinsicCall(forCalleeCoroutineFrame
+-                                    ? llvm::Intrinsic::coro_alloca_free_frame
+-                                    : llvm::Intrinsic::coro_alloca_free,
+-                                allocToken);
++    if (forCalleeCoroutineFrame)
++      llvm::report_fatal_error("callee-allocated coroutines (CoroutineAccessors) need Swift's LLVM: "
++                             "upstream LLVM 23 has no swiftcorocc or its coroutine intrinsics");
++    Builder.CreateIntrinsicCall(llvm::Intrinsic::coro_alloca_free, allocToken);
+     return;
+   }
+ 
+diff --git a/lib/IRGen/IRBuilder.h b/lib/IRGen/IRBuilder.h
+index 5ca504aa..765ea637 100644
+--- a/lib/IRGen/IRBuilder.h
++++ b/lib/IRGen/IRBuilder.h
+@@ -103,7 +103,18 @@ public:
+   
+   void SetInsertPoint(llvm::BasicBlock::iterator before) {
+     ClearedIP = nullptr;
++#if SWIFT_LLVM_FORK
+     IRBuilderBase::SetInsertPoint(before);
++#else
++    // LLVM 23 takes the debug location from the instruction at `before`, which
++    // is not one at the end of a block (where SwitchBuilder starts), as Swift's
++    // LLVM checks: set the block and position only, there.
++    llvm::BasicBlock *block = before.getNodeParent();
++    if (before == block->end())
++      IRBuilderBase::SetInsertPoint(block);
++    else
++      IRBuilderBase::SetInsertPoint(before);
++#endif
+   }
+ 
+   void SetInsertPoint(llvm::Instruction *I) {
+diff --git a/lib/IRGen/IRGen.cpp b/lib/IRGen/IRGen.cpp
+index 1dc0d7db..5f150dbc 100644
+--- a/lib/IRGen/IRGen.cpp
++++ b/lib/IRGen/IRGen.cpp
+@@ -144,8 +144,10 @@ swift::getIRTargetOptions(const IRGenOptions &Opts, ASTContext &Ctx,
+   // FIXME: We should do this entirely through Clang, for consistency.
+   TargetOptions TargetOpts;
+ 
++#if SWIFT_LLVM_FORK // LLVM 23 has no such option (and does not do it).
+   // Linker support for this is not widespread enough.
+   TargetOpts.SupportIndirectSymViaGOTPCRel_AArch64_ELF = false;
++#endif
+ 
+   // Explicitly request debugger tuning for LLDB which is the default
+   // on Darwin platforms but not on others.
+@@ -154,6 +156,7 @@ swift::getIRTargetOptions(const IRGenOptions &Opts, ASTContext &Ctx,
+   TargetOpts.EmitCallSiteInfo = Opts.DebugCallsiteInfo;
+   TargetOpts.FunctionSections = Opts.FunctionSections;
+ 
++#if SWIFT_LLVM_FORK // LLVM 23 has no CAS (MCCAS) object backend.
+   // Set option to UseCASBackend if CAS was enabled on the command line.
+   TargetOpts.UseCASBackend = Opts.UseCASBackend;
+ 
+@@ -162,6 +165,7 @@ swift::getIRTargetOptions(const IRGenOptions &Opts, ASTContext &Ctx,
+ 
+   // Set CAS and CASID callbacks.
+   TargetOpts.MCOptions.CAS = std::move(CAS);
++#endif
+ 
+   auto *Clang = static_cast<ClangImporter *>(Ctx.getClangModuleLoader());
+ 
+@@ -175,11 +179,13 @@ swift::getIRTargetOptions(const IRGenOptions &Opts, ASTContext &Ctx,
+ 
+   TargetOpts.MCOptions.AsmVerbose = Opts.VerboseAsm;
+ 
++#if SWIFT_LLVM_FORK // LLVM 23 has one policy for clang and Swift alike.
+   // Follow Clang's policy so that Swift and C objects linked together agree on
+   // whether cross-section DWARF references are relocated.
+   TargetOpts.MCOptions.MachORelocatableDwarf =
+       clang::driver::tools::useMachORelocatableDwarf(Ctx.LangOpts.Target,
+                                                      Opts.DWARFVersion);
++#endif
+ 
+ #if LLVM_VERSION_MAJOR < 24
+   // WebAssembly doesn't support atomics yet, see
+@@ -441,11 +447,11 @@ void swift::performLLVMOptimizations(
+                               Opts.VerifyEach, PrintPassOpts);
+   SI.registerCallbacks(PIC, &MAM);
+ 
+-  PassBuilder PB(Module->getContext(), TargetMachine, PTO, PGOOpt, &PIC, FS);
++  PassBuilder PB(TargetMachine, PTO, PGOOpt, &PIC, FS); // LLVM 23's form
+ 
+   // Attempt to load pass plugins and register their callbacks with PB.
+   for (const auto &PluginFile : Opts.LLVMPassPlugins) {
+-    Expected<PassPlugin> PassPlugin = PassPlugin::load(PluginFile);
++    Expected<PassPlugin> PassPlugin = PassPlugin::Load(PluginFile);
+     if (PassPlugin) {
+       PassPlugin->registerPassBuilderCallbacks(PB);
+     } else {
+@@ -636,8 +642,7 @@ void swift::performLLVMOptimizations(
+     break;
+   case IRGenOutputKind::LLVMAssemblyAfterOptimization:
+     MPM.addPass(PrintModulePass(*out, "", /*ShouldPreserveUseListOrder=*/false,
+-                                /*EmitSummaryIndex=*/false,
+-                                /*ShouldRenumberMetadata=*/true));
++                                /*EmitSummaryIndex=*/false));
+     break;
+   case IRGenOutputKind::LLVMBitcode: {
+     // Emit a module summary by default for Regular LTO except ld64-based ones
+@@ -680,7 +685,6 @@ void swift::performLLVMOptimizations(
+     if (irFile.has_error() || error)
+       ABORT("cannot open LLVM-IR output file");
+ 
+-    Module->renumberMetadataForAssembly();
+     Module->print(irFile, nullptr);
+   }
+ 
+@@ -910,7 +914,6 @@ bool swift::performLLVM(const IRGenOptions &Opts, DiagnosticEngine &Diags,
+     }
+ 
+     if (Opts.OutputKind == IRGenOutputKind::LLVMAssemblyBeforeOptimization) {
+-      Module->renumberMetadataForAssembly();
+       Module->print(*OutputFile, nullptr);
+       return false;
+     }
+@@ -924,7 +927,6 @@ bool swift::performLLVM(const IRGenOptions &Opts, DiagnosticEngine &Diags,
+     if (irgenFile.has_error() || error)
+       ABORT("cannot open LLVM-IR output file");
+ 
+-    Module->renumberMetadataForAssembly();
+     Module->print(irgenFile, nullptr);
+   }
+ 
+@@ -1011,7 +1013,8 @@ bool swift::compileAndWriteLLVM(
+         targetMachine->getTargetIRAnalysis()));
+ 
+     bool fail = targetMachine->addPassesToEmitFile(
+-        EmitPasses, out, nullptr, FileType, !opts.Verify, nullptr, casid);
++        EmitPasses, out, nullptr, FileType, !opts.Verify, nullptr);
++    (void)casid; // LLVM 23 has no CAS object backend.
+     if (fail) {
+       diagnoseSync(diags, diagMutex, SourceLoc(),
+                    diag::error_codegen_init_fail);
+@@ -1922,6 +1925,7 @@ static void performParallelIRGeneration(IRGenDescriptor desc) {
+ 
+     // Create the IR emitter.
+     auto outputName = *OutputIter++;
++#if SWIFT_LLVM_FORK // LLVM 23 has no CAS object backend.
+     if (desc.casBackend) {
+       targetMachine->Options.MCOptions.ResultCallBack =
+           [=](const llvm::cas::CASID &id) -> llvm::Error {
+@@ -1931,6 +1935,7 @@ static void performParallelIRGeneration(IRGenDescriptor desc) {
+         return llvm::Error::success();
+       };
+     }
++#endif
+ 
+     IRGenModule *IGM = new IRGenModule(
+         irgen, std::move(targetMachine), nextSF, desc.ModuleName, outputName,
+diff --git a/lib/IRGen/IRGenDebugInfo.cpp b/lib/IRGen/IRGenDebugInfo.cpp
+index 62a8b349..6a3a4f34 100644
+--- a/lib/IRGen/IRGenDebugInfo.cpp
++++ b/lib/IRGen/IRGenDebugInfo.cpp
+@@ -970,8 +970,7 @@ private:
+         CI.getClangPreprocessor().getHeaderSearchInfo().getHeaderSearchOpts();
+     StringRef IncludePath =
+         HSI.ModuleFileHomeIsCwd ? Opts.DebugCompilationDir : Desc.getPath();
+-    StringRef ASTFile =
+-        Desc.getCASID().empty() ? Desc.getASTFile() : Desc.getCASID();
++    StringRef ASTFile = Desc.getASTFile(); // clang 23 modules have no CAS ID
+ 
+     // Handle Clang modules.
+     if (ClangModule) {
+@@ -989,7 +988,7 @@ private:
+         ASTSourceDescriptor ParentDescriptor(*ClangModule->Parent);
+         Parent = getOrCreateModule(
+             {ParentDescriptor.getModuleName(), ParentDescriptor.getPath(),
+-             Desc.getASTFile(), Desc.getSignature(), Desc.getCASID()},
++             Desc.getASTFile(), Desc.getSignature()},
+             ClangModule->Parent);
+       }
+       return getOrCreateModule(ClangModule, Parent, Desc.getModuleName(),
+@@ -3165,8 +3164,7 @@ private:
+           Scope = getOrCreateModule({SubModuleDesc->getModuleName(),
+                                      SubModuleDesc->getPath(),
+                                      TopLevelModuleDesc->getASTFile(),
+-                                     TopLevelModuleDesc->getSignature(),
+-                                     TopLevelModuleDesc->getCASID()},
++                                     TopLevelModuleDesc->getSignature()},
+                                     SubModuleDesc->getModuleOrNull());
+         else if (SubModuleDesc->getModuleOrNull() == nullptr)
+           // This is (bridging header) PCH.
+@@ -4344,19 +4342,22 @@ struct DbgIntrinsicEmitter {
+                           llvm::Instruction *InsertBefore) {
+     if (ForceDbgDeclareOrDeclareValue == AddrDbgInstrKind::DbgDeclare) {
+       Expr = stripLeadingDeref(Expr, InsertBefore->getContext());
+-      return DIBuilder.insertDeclare(Addr, VarInfo, Expr, DL,
+-                                     InsertBefore->getIterator());
++      return llvm::cast<llvm::DbgRecord *>(
++        DIBuilder.insertDeclare(Addr, VarInfo, Expr, DL,
++                                     InsertBefore->getIterator()));  // LLVM 23 returns DbgInstPtr
+     }
+ 
+     if (ForceDbgDeclareOrDeclareValue == AddrDbgInstrKind::DbgDeclareValue) {
+       Expr = stripLeadingDeref(Expr, InsertBefore->getContext());
+-      return DIBuilder.insertDeclareValue(Addr, VarInfo, Expr, DL,
+-                                          InsertBefore->getIterator());
++      return llvm::cast<llvm::DbgRecord *>(
++        DIBuilder.insertDeclareValue(Addr, VarInfo, Expr, DL,
++                                          InsertBefore->getIterator()));  // LLVM 23 returns DbgInstPtr
+     }
+ 
+     // DbgValue: keep expression as-is (all derefs are explicit).
+-    return DIBuilder.insertDbgValue(Addr, VarInfo, Expr, DL,
+-                                             InsertBefore->getIterator());
++    return llvm::cast<llvm::DbgRecord *>(
++        DIBuilder.insertDbgValueIntrinsic(Addr, VarInfo, Expr, DL,
++                                             InsertBefore->getIterator()));  // LLVM 23 returns DbgInstPtr
+   }
+ 
+   llvm::DbgRecord *insert(llvm::Value *Addr, llvm::DILocalVariable *VarInfo,
+@@ -4365,16 +4366,19 @@ struct DbgIntrinsicEmitter {
+                           llvm::BasicBlock *Block) {
+     if (ForceDbgDeclareOrDeclareValue == AddrDbgInstrKind::DbgDeclare) {
+       Expr = stripLeadingDeref(Expr, Block->getContext());
+-      return DIBuilder.insertDeclare(Addr, VarInfo, Expr, DL, Block);
++      return llvm::cast<llvm::DbgRecord *>(
++        DIBuilder.insertDeclare(Addr, VarInfo, Expr, DL, Block));  // LLVM 23 returns DbgInstPtr
+     }
+ 
+     if (ForceDbgDeclareOrDeclareValue == AddrDbgInstrKind::DbgDeclareValue) {
+       Expr = stripLeadingDeref(Expr, Block->getContext());
+-      return DIBuilder.insertDeclareValue(Addr, VarInfo, Expr, DL, Block);
++      return llvm::cast<llvm::DbgRecord *>(
++        DIBuilder.insertDeclareValue(Addr, VarInfo, Expr, DL, Block));  // LLVM 23 returns DbgInstPtr
+     }
+ 
+     // DbgValue: keep expression as-is (all derefs are explicit).
+-    return DIBuilder.insertDbgValue(Addr, VarInfo, Expr, DL, Block);
++    return llvm::cast<llvm::DbgRecord *>(
++        DIBuilder.insertDbgValueIntrinsic(Addr, VarInfo, Expr, DL, Block));  // LLVM 23 returns DbgInstPtr
+   }
+ };
+ 
+@@ -4414,7 +4418,7 @@ void IRGenDebugInfoImpl::emitDbgIntrinsic(
+   // /always/ emit an llvm.dbg.value of undef.
+   // If we have undef, always emit a llvm.dbg.value in the current position.
+   if (isa<llvm::UndefValue>(Storage)) {
+-    DBuilder.insertDbgValue(Storage, Var, Expr, DL, ParentBlock);
++    DBuilder.insertDbgValueIntrinsic(Storage, Var, Expr, DL, ParentBlock);
+     return;
+   }
+ 
+@@ -4504,7 +4508,7 @@ void IRGenDebugInfoImpl::emitDbgIntrinsic(
+ 
+   // Insert a dbg.value at the current insertion point.
+   if (isa<llvm::Argument>(Storage) && !Var->getArg()) {
+-    const auto InsertPt = ParentBlock->getFirstNonPHIOrPseudoProbe();
++    const auto InsertPt = ParentBlock->getFirstNonPHIOrDbg(); // LLVM 23 (skips pseudo probes too)
+     if (InsertPt != ParentBlock->end()) {
+       // SelectionDAGISel only generates debug info for a dbg.value
+       // that is associated with a llvm::Argument if either its !DIVariable
+@@ -4513,13 +4517,13 @@ void IRGenDebugInfoImpl::emitDbgIntrinsic(
+       // non-argument debug variable -- usually via a !DIExpression -- we
+       // need to make sure that dbg.value is before any non-phi / no-dbg
+       // instruction.
+-      DBuilder.insertDbgValue(Storage, Var, Expr, DL, InsertPt);
++      DBuilder.insertDbgValueIntrinsic(Storage, Var, Expr, DL, InsertPt);
+ 
+       return;
+     }
+   }
+ 
+-  DBuilder.insertDbgValue(Storage, Var, Expr, DL, ParentBlock->end());
++  DBuilder.insertDbgValueIntrinsic(Storage, Var, Expr, DL, ParentBlock->end());
+ }
+ 
+ void IRGenDebugInfoImpl::emitGlobalVariableDeclaration(
+diff --git a/lib/IRGen/IRGenModule.cpp b/lib/IRGen/IRGenModule.cpp
+index 814c2099..c71ee932 100644
+--- a/lib/IRGen/IRGenModule.cpp
++++ b/lib/IRGen/IRGenModule.cpp
+@@ -150,7 +150,11 @@ createClangCodeGenerator(ASTContext &Context, llvm::LLVMContext &LLVMContext,
+   auto ClangCodeGen =
+       clang::CreateLLVMCodeGen(ClangContext.getDiagnostics(), ModuleName, &VFS,
+                                HSI, PPO, CGO, LLVMContext);
+-  ClangCodeGen->Initialize(ClangContext, CGTI);
++  // clang 23's code generator takes the target of the AST context; it cannot
++  // generate for a code-generation target with another OS version (CGTI), as
++  // Swift's clang can. The two agree unless -clang-target asks otherwise.
++  (void)CGTI;
++  ClangCodeGen->Initialize(ClangContext);
+   return ClangCodeGen;
+ }
+ 
+@@ -203,6 +207,8 @@ static void sanityCheckStdlib(IRGenModule &IGM) {
+ 
+ static bool getIsCoroCCSupported(const clang::TargetInfo &targetInfo,
+                                  const IRGenOptions &IRGenOpts) {
++  // Upstream LLVM 23 has no swiftcorocc calling convention.
++  return false;
+   // TODO: CoroutineAccessors: The one caller of this function should just be
+   //                           rewritten as follows (once clang::CC_CoroAsync is
+   //                           defined).
+diff --git a/lib/IRGen/IRGenSIL.cpp b/lib/IRGen/IRGenSIL.cpp
+index 6ccca8ab..a8d9cdcd 100644
+--- a/lib/IRGen/IRGenSIL.cpp
++++ b/lib/IRGen/IRGenSIL.cpp
+@@ -848,7 +848,7 @@ public:
+         llvm::findDbgValues(Var, DbgValues);
+         for (auto *DVR : DbgValues)
+           if (DVR->getParent() == BB)
+-            IGM.DebugInfo->getBuilder().insertDbgValue(
++            IGM.DebugInfo->getBuilder().insertDbgValueIntrinsic(
+                 DVR->getValue(), DVR->getVariable(), DVR->getExpression(),
+                 DVR->getDebugLoc(), CurBB->getFirstInsertionPt());
+       }
+diff --git a/lib/Index/IndexRecord.cpp b/lib/Index/IndexRecord.cpp
+index 864f3357..8b1446d3 100644
+--- a/lib/Index/IndexRecord.cpp
++++ b/lib/Index/IndexRecord.cpp
+@@ -500,9 +500,11 @@ static void addModuleDependencies(ArrayRef<ImportedModule> imports,
+             moduleName = clangMod->getTopLevelModuleName();
+             // FIXME: clang's -Rremarks do not seem to go through Swift's
+             // diagnostic emitter.
++#if SWIFT_LLVM_FORK // clang 23 cannot write index data for its modules
+             if (shouldIndexModule)
+               clang::index::emitIndexDataForModuleFile(clangMod,
+                                                        clangCI, unitWriter);
++#endif
+           }
+         } else {
+           // Serialized AST file.
+diff --git a/lib/Option/Options.cpp b/lib/Option/Options.cpp
+index 9acf88a6..816d06b0 100644
+--- a/lib/Option/Options.cpp
++++ b/lib/Option/Options.cpp
+@@ -18,14 +18,27 @@
+ using namespace swift::options;
+ using namespace llvm::opt;
+ 
+-#define OPTTABLE_CODE
++// LLVM 23's TableGen emits the tables separately (no OPTTABLE_CODE).
++#define OPTTABLE_STR_TABLE_CODE
+ #include "swift/Option/Options.inc"
++#undef OPTTABLE_STR_TABLE_CODE
++
++#define OPTTABLE_PREFIXES_TABLE_CODE
++#include "swift/Option/Options.inc"
++#undef OPTTABLE_PREFIXES_TABLE_CODE
++
++static const llvm::opt::GenericOptTable::Info InfoTable[] = {
++#define OPTION(...) LLVM_CONSTRUCT_OPT_INFO(__VA_ARGS__),
++#include "swift/Option/Options.inc"
++#undef OPTION
++};
+ 
+ namespace {
+ 
+-class SwiftOptTable : public llvm::opt::OptTable {
++class SwiftOptTable : public llvm::opt::GenericOptTable {
+ public:
+-  SwiftOptTable() : OptTable(optionTables()) {}
++  SwiftOptTable()
++      : GenericOptTable(OptionStrTable, OptionPrefixesTable, InfoTable) {}
+ };
+ 
+ } // end anonymous namespace
+diff --git a/lib/PrintAsClang/ClangSyntaxPrinter.cpp b/lib/PrintAsClang/ClangSyntaxPrinter.cpp
+index 397f69b5..0831861b 100644
+--- a/lib/PrintAsClang/ClangSyntaxPrinter.cpp
++++ b/lib/PrintAsClang/ClangSyntaxPrinter.cpp
+@@ -99,6 +99,37 @@ bool ClangSyntaxPrinter::printNominalTypeOutsideMemberDeclInnerStaticAssert(
+   return false;
+ }
+ 
++/// clang 23 keeps this in SemaCodeComplete.cpp as a static function; Swift's
++/// clang has it as NestedNameSpecifier::getRequiredQualification.
++static clang::NestedNameSpecifier
++getRequiredQualification(clang::ASTContext &Context,
++                         const clang::DeclContext *CurContext,
++                         const clang::DeclContext *TargetContext) {
++  llvm::SmallVector<const clang::DeclContext *, 4> TargetParents;
++  for (const clang::DeclContext *CommonAncestor = TargetContext;
++       CommonAncestor && !CommonAncestor->Encloses(CurContext);
++       CommonAncestor = CommonAncestor->getLookupParent()) {
++    if (CommonAncestor->isTransparentContext() ||
++        CommonAncestor->isFunctionOrMethod())
++      continue;
++    TargetParents.push_back(CommonAncestor);
++  }
++  clang::NestedNameSpecifier Result = std::nullopt;
++  while (!TargetParents.empty()) {
++    const clang::DeclContext *Parent = TargetParents.pop_back_val();
++    if (const auto *Namespace = dyn_cast<clang::NamespaceDecl>(Parent)) {
++      if (!Namespace->getIdentifier())
++        continue;
++      Result = clang::NestedNameSpecifier(Context, Namespace, Result);
++    } else if (const auto *TD = dyn_cast<clang::TagDecl>(Parent)) {
++      clang::QualType TT = Context.getTagType(
++          clang::ElaboratedTypeKeyword::None, Result, TD, /*OwnsTag=*/false);
++      Result = clang::NestedNameSpecifier(TT.getTypePtr());
++    }
++  }
++  return Result;
++}
++
+ void ClangSyntaxPrinter::printClangTypeReference(const clang::Decl *typeDecl) {
+   StringRef osObjectName = DeclAndTypePrinter::maybeGetOSObjectBaseName(
+       dyn_cast<clang::NamedDecl>(cast<clang::NamedDecl>(typeDecl)));
+@@ -115,7 +146,7 @@ void ClangSyntaxPrinter::printClangTypeReference(const clang::Decl *typeDecl) {
+   }
+   auto &clangCtx = typeDecl->getASTContext();
+   clang::PrintingPolicy pp(clangCtx.getLangOpts());
+-  const auto NS = clang::NestedNameSpecifier::getRequiredQualification(
++  const auto NS = getRequiredQualification(
+       clangCtx, clangCtx.getTranslationUnitDecl(),
+       typeDecl->getLexicalDeclContext());
+   if (NS)
+diff --git a/lib/SIL/IR/SILFunction.cpp b/lib/SIL/IR/SILFunction.cpp
+index c411e685..b649ac81 100644
+--- a/lib/SIL/IR/SILFunction.cpp
++++ b/lib/SIL/IR/SILFunction.cpp
+@@ -893,8 +893,8 @@ bool SILFunction::isWeakImported(ModuleDecl *module) const {
+ 
+   // For imported functions check the Clang declaration.
+   if (ClangNodeOwner)
+-    return ClangNodeOwner->getClangDecl()->isWeakImported(
+-        getASTContext().LangOpts.getMinPlatformVersion());
++    // clang 23 judges by its own target, the same as Swift's.
++    return ClangNodeOwner->getClangDecl()->isWeakImported();
+ 
+   // For native functions check a flag on the SILFunction
+   // itself.
+diff --git a/lib/SIL/Utils/LoopInfo.cpp b/lib/SIL/Utils/LoopInfo.cpp
+index 133dcbc3..be607593 100644
+--- a/lib/SIL/Utils/LoopInfo.cpp
++++ b/lib/SIL/Utils/LoopInfo.cpp
+@@ -28,10 +28,10 @@ void SILLoop::dump() const {
+ #endif
+ }
+ 
+-SILLoopInfo::SILLoopInfo(SILFunction *F, DominanceInfo *DT) {
++SILLoopInfo::SILLoopInfo(SILFunction *F, DominanceInfo *DT) : Dominance(DT) {
+   LI.analyze(*DT);
+ }
+ 
+ void SILLoopInfo::verify() const {
+-  LI.verify();
++  LI.verify(*Dominance);
+ }
+diff --git a/lib/Serialization/Serialization.cpp b/lib/Serialization/Serialization.cpp
+index 319e0b4b..b0386fcf 100644
+--- a/lib/Serialization/Serialization.cpp
++++ b/lib/Serialization/Serialization.cpp
+@@ -1586,7 +1586,9 @@ void Serializer::writeInputBlock() {
+                             Options.ImportedPCHPath));
+         if (importedHeaderPath.empty())
+           importedHeaderPath = pch->OriginalSourceFileName;
++#if SWIFT_LLVM_FORK // clang 23 makes no include trees
+         pchIncludeTree = pch->IncludeTreeID;
++#endif
+       }
+ 
+       if (!importedHeaderPath.empty()) {

@@ -1,10 +1,11 @@
 #!/bin/bash
 # The data clang needs, unpacked into the user's folder by clang-setup: the wasm32-wasip3 sysroot (wasi-libc,
 # libc++ with and without exceptions, static and shared), wasm32-wasip1-threads' (for -pthread) and clang's own headers
-# and builtins. Output: OUT/clang-data.tar
-# Usage: data.sh BUILD OUT
+# and builtins; with SWIFT_STATIC (lib/swift_static of swift/stdlib-wasip3.sh's build), Swift's standard library for the
+# same target, which swiftc finds at lib/swift_static. Output: OUT/clang-data.tar
+# Usage: data.sh BUILD OUT [SWIFT_STATIC]
 set -euo pipefail
-BUILD=$1; OUT=$2
+BUILD=$1; OUT=$2; SWIFT_STATIC=${3:-}
 WASI_SDK=34
 SYSROOT_SHA=9d813544eeebe38b7b8f2244ed591de46b6db812c6dd1a257ff9f0d2a905a2be
 BUILTINS_SHA=eee3e634dcf71aa22b1333391623cf5c9965a637dc428a27b1a858c026c587f1
@@ -77,6 +78,18 @@ cp "$WORK/download/libclang_rt-$WASI_SDK.0/wasm32-unknown-wasip3/libclang_rt.bui
 mkdir -p "$RESOURCE/lib/wasm32-unknown-wasip1-threads"
 cp "$WORK/download/libclang_rt-$WASI_SDK.0/wasm32-unknown-wasip1-threads/libclang_rt.builtins.a" \
     "$RESOURCE/lib/wasm32-unknown-wasip1-threads/"
+if [ -n "$SWIFT_STATIC" ]; then
+    SWIFT="$ROOT/lib/swift_static"
+    mkdir -p "$SWIFT"
+    cp -R "$SWIFT_STATIC/wasip3" "$SWIFT_STATIC/shims" "$SWIFT_STATIC/apinotes" "$SWIFT_STATIC/SwiftPlatform" \
+        "$SWIFT_STATIC/module.modulemap" "$SWIFT/"
+    # Clang's headers for Swift's importer: the ones above.
+    ln -s "../clang/$MAJOR" "$SWIFT/clang"
+    # The standard library's tests' own libraries; documentation and the private interfaces; the copies of the libraries
+    # in wasm32/ (swiftc links the ones above it, and takes only swiftrt.o and the module map from there).
+    ( cd "$SWIFT/wasip3" && rm -rf *Unittest* *SwiftPrivate* \
+        && find . \( -name "*.swiftdoc" -o -name "*.private.swiftinterface" \) -delete && rm -f wasm32/*.a )
+fi
 cp "$(dirname "$0")/data-id" "$ROOT/VERSION"
 COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 --uname root --gname wheel -cf "$OUT/clang-data.tar" -C "$ROOT" .
 du -sh "$ROOT" "$OUT/clang-data.tar"

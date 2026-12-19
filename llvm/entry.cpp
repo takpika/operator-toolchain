@@ -1,11 +1,13 @@
 // ios_system entry points: clang/clang++/cc/c++, wasm-ld, ar/ranlib and nm. They run on the calling command's thread
 // and write to its streams. LLVM keeps global state, so one tool runs at a time; clang runs wasm-ld in-process.
 #include "lld/Common/Driver.h"
+#include "llvm/Support/FileSystem.h"
 #include "llvm/Support/LLVMDriver.h"
 #include "llvm/Support/Path.h"
 #include "llvm/Support/Program.h"
 #include "llvm/Support/Timer.h"
 #include "llvm/Support/raw_ostream.h"
+#include <algorithm>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,12 +26,23 @@ int llvm_ar_main(int, char **, const llvm::ToolContext &);
 int llvm_nm_main(int, char **, const llvm::ToolContext &);
 LLD_HAS_DRIVER(wasm)
 
+#ifdef OPERATOR_SWIFT
+// The Swift compiler, in the same framework on the same LLVM: its driver, frontend and other integrated tools.
+namespace swift {
+int mainEntry(int argc_, const char **argv_);
+}
+#endif
+
 /// wasm-component-ld (component/, Rust): links with wasm-ld, then turns the module into a component.
 extern "C" int operator_component_ld_main(int argc, const char **argv, int errors);
 
 namespace {
 
 pthread_mutex_t Lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
+
+std::string dataRoot();
+std::vector<std::string> clangArguments(const std::string &Root, int Argc, char **Argv);
+int callClang(std::vector<std::string> &Arguments);
 
 int linkWasm(llvm::ArrayRef<const char *> Args) {
   return lld::lldMain(Args, llvm::outs(), llvm::errs(), {{lld::Wasm, &lld::wasm::link}}).retCode;
@@ -54,6 +67,34 @@ int runChild(llvm::StringRef Program, llvm::ArrayRef<llvm::StringRef> Args, std:
       Argv.push_back(Arg.c_str());
     return linkWasm(Argv);
   }
+  // clang as a linker driver (Swift links with it), with the defaults `clang` has here. Swift's runtime is only static
+  // (lib/swift_static) and its link puts the data at fixed addresses (--global-base), so its programs are static.
+  if (Name == "clang" || Name == "clang++" || Name == "cc" || Name == "c++") {
+    std::vector<std::string> Storage(Args.begin(), Args.end());
+    Storage[0] = Name.str();
+    if (std::find(Storage.begin(), Storage.end(), "-shared") == Storage.end() &&
+        std::find(Storage.begin(), Storage.end(), "-static") == Storage.end())
+      Storage.insert(Storage.begin() + 1, "-static");
+    std::vector<char *> Argv;
+    for (std::string &Arg : Storage)
+      Argv.push_back(Arg.data());
+    std::vector<std::string> Arguments = clangArguments(dataRoot(), int(Argv.size()), Argv.data());
+    return callClang(Arguments);
+  }
+#ifdef OPERATOR_SWIFT
+  // The Swift driver's jobs: frontend jobs and swift-autolink-extract, run by name (they are this framework). The
+  // driver runs frontend jobs with its own executable, which here is the app's.
+  bool IsApp = Program == llvm::sys::fs::getMainExecutable(nullptr, nullptr);
+  if (IsApp || Name == "swift-frontend" || Name == "swiftc" || Name == "swift" || Name == "swift-autolink-extract") {
+    std::vector<std::string> Storage(Args.begin(), Args.end());
+    Storage[0] = IsApp ? "swift-frontend" : Name.str();
+    std::vector<const char *> Argv;
+    for (const std::string &Arg : Storage)
+      Argv.push_back(Arg.c_str());
+    Argv.push_back(nullptr);
+    return swift::mainEntry(int(Argv.size() - 1), Argv.data());
+  }
+#endif
   if (ErrMsg)
     *ErrMsg = "cannot run " + Program.str() + " on this device";
   return -1;
@@ -139,40 +180,35 @@ bool linksDynamically(int Argc, char **Argv) {
   return false;
 }
 
-} // namespace
-
-extern "C" {
-
-/// wasm-ld for wasm-component-ld, on the same thread.
-int operator_run_wasm_ld(int Argc, const char **Argv) {
-  return linkWasm(llvm::ArrayRef<const char *>(Argv, Argc));
+std::string home() {
+  const char *Home = getenv("HOME");
+  return Home ? Home : "";
 }
 
-/// The sysroot, clang's own headers and WASI's emulation libraries live in the user's folder, where clang-setup
-/// unpacks them (~/.local/share/operator/clang/<data id>); explicit options still win.
-__attribute__((visibility("default"))) int operator_clang_main(int Argc, char **Argv) {
-  const char *HomeVariable = getenv("HOME");
-  std::string Root = std::string(HomeVariable ? HomeVariable : "") + "/.local/share/operator/clang/" CLANG_DATA_ID;
-  if (access((Root + "/.ready").c_str(), F_OK) != 0) {
-    fputs("clang is not set up for this app version. Run `clang-setup` first.\n", thread_stderr ? thread_stderr : stderr);
-    return 78;
-  }
+/// Where clang-setup unpacks what the tools need at run time.
+std::string dataRoot() { return home() + "/.local/share/operator/clang/" CLANG_DATA_ID; }
+
+bool dataReady(const char *Tool) {
+  if (access((dataRoot() + "/.ready").c_str(), F_OK) == 0)
+    return true;
+  fprintf(thread_stderr ? thread_stderr : stderr, "%s is not set up for this app version. Run `clang-setup` first.\n", Tool);
+  return false;
+}
+
+/// clang's arguments with the app's defaults: programs for WASI in the sysroot in the user's folder, \p Root (see
+/// operator_clang_main); explicit options still win.
+std::vector<std::string> clangArguments(const std::string &Root, int Argc, char **Argv) {
   std::vector<std::string> Extra;
   // Another target named outright (`--target=arm64-apple-ios -isysroot SDK`, as `objc cheaders` reads an SDK's
   // headers) gets clang as it is, with only its own headers: nothing of the WebAssembly setup below.
   for (int I = 1; I < Argc; ++I) {
     const char *Target = !strncmp(Argv[I], "--target=", 9) ? Argv[I] + 9 : (!strcmp(Argv[I], "-target") && I + 1 < Argc) ? Argv[I + 1] : nullptr;
     if (Target && !strstr(Target, "wasm")) {
-      std::string Resource = "-resource-dir=" + Root + "/lib/clang/" CLANG_MAJOR;
-      return run([&] {
-        std::vector<char *> Args{Argv[0]};
-        if (!hasOption(Argc, Argv, "-resource-dir"))
-          Args.push_back(Resource.data());
-        for (int J = 1; J < Argc; ++J)
-          Args.push_back(Argv[J]);
-        Args.push_back(nullptr);
-        return clang_main(int(Args.size() - 1), Args.data(), {Args[0], nullptr, false});
-      });
+      std::vector<std::string> Args{Argv[0]};
+      if (!hasOption(Argc, Argv, "-resource-dir"))
+        Args.push_back("-resource-dir=" + Root + "/lib/clang/" CLANG_MAJOR);
+      Args.insert(Args.end(), Argv + 1, Argv + Argc);
+      return Args;
     }
   }
   // Programs are WASI 0.3 components (the sysroot is wasm32-wasip3). One that uses threads (-pthread) is a WASI 0.1
@@ -190,7 +226,7 @@ __attribute__((visibility("default"))) int operator_clang_main(int Argc, char **
   if (!Threads) {
     if (!hasOption(Argc, Argv, "-fobjc-runtime"))
       Extra.push_back("-fobjc-runtime=gnustep-1.9");
-    Extra.push_back("-isystem" + std::string(HomeVariable ? HomeVariable : "") + "/.local/include/objc");
+    Extra.push_back("-isystem" + home() + "/.local/include/objc");
   }
   if (!hasOption(Argc, Argv, "-resource-dir"))
     Extra.push_back("-resource-dir=" + Root + "/lib/clang/" CLANG_MAJOR);
@@ -258,18 +294,71 @@ __attribute__((visibility("default"))) int operator_clang_main(int Argc, char **
     Libraries.push_back("-loperator-threads");
   if (Exceptions)
     Libraries.push_back("-lunwind");
-  return run([&] {
-    std::vector<char *> Args{Argv[0]};
-    for (std::string &Arg : Extra)
-      Args.push_back(Arg.data());
-    for (int I = 1; I < Argc; ++I)
-      Args.push_back(Argv[I]);
-    for (std::string &Library : Libraries)
-      Args.push_back(Library.data());
-    Args.push_back(nullptr);
-    return clang_main(int(Args.size() - 1), Args.data(), {Args[0], nullptr, false});
-  });
+  std::vector<std::string> Args{Argv[0]};
+  Args.insert(Args.end(), Extra.begin(), Extra.end());
+  Args.insert(Args.end(), Argv + 1, Argv + Argc);
+  Args.insert(Args.end(), Libraries.begin(), Libraries.end());
+  return Args;
 }
+
+
+int callClang(std::vector<std::string> &Arguments) {
+  std::vector<char *> Args;
+  for (std::string &Arg : Arguments)
+    Args.push_back(Arg.data());
+  Args.push_back(nullptr);
+  return clang_main(int(Args.size() - 1), Args.data(), {Args[0], nullptr, false});
+}
+
+} // namespace
+
+extern "C" {
+
+/// wasm-ld for wasm-component-ld, on the same thread.
+int operator_run_wasm_ld(int Argc, const char **Argv) {
+  return linkWasm(llvm::ArrayRef<const char *>(Argv, Argc));
+}
+
+/// The sysroot, clang's own headers and WASI's emulation libraries live in the user's folder, where clang-setup
+/// unpacks them (~/.local/share/operator/clang/<data id>); explicit options still win.
+__attribute__((visibility("default"))) int operator_clang_main(int Argc, char **Argv) {
+  if (!dataReady("clang"))
+    return 78;
+  std::vector<std::string> Arguments = clangArguments(dataRoot(), Argc, Argv);
+  return run([&] { return callClang(Arguments); });
+}
+
+#ifdef OPERATOR_SWIFT
+/// swiftc and swift-frontend: programs for wasm32-unknown-wasip3 (as clang's), with the standard library for it in the
+/// user's folder next to clang's data (lib/swift_static: modules and static libraries, as the WASI Swift SDK has
+/// them); explicit options still win. The driver runs its jobs, the frontend
+/// and clang as the linker, on this thread (SWIFT_JOBS_IN_PROCESS, runChild).
+__attribute__((visibility("default"))) int operator_swift_main(int Argc, char **Argv) {
+  if (!dataReady("swift"))
+    return 78;
+  std::string Root = dataRoot();
+  // The name picks the tool, as for an executable: swiftc, swift (the driver) or swift-frontend.
+  std::vector<std::string> Storage{llvm::sys::path::filename(Argv[0]).str()};
+  Storage.insert(Storage.end(), Argv + 1, Argv + Argc);
+  if (!hasOption(Argc, Argv, "-target")) {
+    Storage.push_back("-target");
+    Storage.push_back("wasm32-unknown-wasip3");
+  }
+  if (!hasOption(Argc, Argv, "-sdk")) {
+    Storage.push_back("-sdk");
+    Storage.push_back(Root + "/wasi-sysroot");
+  }
+  if (!hasOption(Argc, Argv, "-resource-dir")) {
+    Storage.push_back("-resource-dir");
+    Storage.push_back(Root + "/lib/swift_static");
+  }
+  std::vector<const char *> Args;
+  for (const std::string &Arg : Storage)
+    Args.push_back(Arg.c_str());
+  Args.push_back(nullptr);
+  return run([&] { return swift::mainEntry(int(Args.size() - 1), Args.data()); });
+}
+#endif
 
 __attribute__((visibility("default"))) int operator_wasm_ld_main(int Argc, char **Argv) {
   return run([&] { return linkWasm(llvm::ArrayRef<const char *>(Argv, Argc)); });
