@@ -17,5 +17,6 @@ anyhow = "=1.0.103"
 opt-level = "s"
 lto = true
 codegen-units = 1
-panic = "abort"
+# Panics are caught (lib.rs `guarded`) and reported as the command's errors.
+panic = "unwind"
 strip = "symbols"

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the release assets into dist/: llvm.xcframework.zip, git.xcframework.zip, make.xcframework.zip, sh.xcframework.zip,
-# clang-data.lzma and component-runtime.lzma, plus SHA256SUMS. Needs Xcode, cmake, ninja, git, Go 1.24+ and Rust (rustup with the aarch64-apple-ios
+# llama.xcframework.zip (also for the Mac), DeviceHubFFI.xcframework.zip, clang-data.lzma and component-runtime.lzma, plus SHA256SUMS. Needs Xcode, cmake, ninja, git, Go 1.24+ and Rust (rustup with the aarch64-apple-ios
 # and aarch64-apple-ios-sim targets); takes about 20 minutes and 15GB on a recent Mac.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -38,14 +38,20 @@ for PLATFORM in iphoneos iphonesimulator; do
     "$HERE/git/build.sh" "$PLATFORM" "$IOS_SYSTEM_FW" "$WORK/out"
     "$HERE/kati/build.sh" "$PLATFORM" "$IOS_SYSTEM_FW" "$WORK"
     "$HERE/shell/build.sh" "$PLATFORM" "$IOS_SYSTEM_FW" "$WORK"
+    "$HERE/devicehub/build.sh" "$PLATFORM" "$WORK"
 done
+for PLATFORM in iphoneos iphonesimulator macosx; do "$HERE/llama/build.sh" "$PLATFORM" "$WORK"; done
 "$HERE/llvm/data.sh" "$WORK/build-iphoneos" "$WORK/out"
 "$HERE/runtime/build.sh" "$WORK" "$DIST"
 
-for NAME in llvm git make sh; do
+for NAME in llvm git make sh llama DeviceHubFFI; do
     rm -rf "$WORK/out/$NAME.xcframework"
-    xcodebuild -create-xcframework -framework "$WORK/out/iphoneos/$NAME.framework" \
-        -framework "$WORK/out/iphonesimulator/$NAME.framework" -output "$WORK/out/$NAME.xcframework" > /dev/null
+    FRAMEWORKS=()
+    for PLATFORM in iphoneos iphonesimulator macosx; do
+        FW="$WORK/out/$PLATFORM/$NAME.framework"
+        if [ -d "$FW" ]; then FRAMEWORKS+=(-framework "$FW"); fi
+    done
+    xcodebuild -create-xcframework "${FRAMEWORKS[@]}" -output "$WORK/out/$NAME.xcframework" > /dev/null
     (cd "$WORK/out" && ditto -c -k --keepParent "$NAME.xcframework" "$DIST/$NAME.xcframework.zip")
 done
 SDKROOT=$(xcrun --sdk macosx --show-sdk-path) xcrun --sdk macosx swift -module-cache-path "$WORK/ModuleCache" \

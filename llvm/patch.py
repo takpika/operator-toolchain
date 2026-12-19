@@ -75,6 +75,49 @@ patch("lld/Common/ErrorHandler.cpp", '#include "lld/Common/ErrorHandler.h"\n',
 patch("clang/lib/Driver/Driver.cpp", "  if (C.getJobs().size() > 1 || CCPrintProcessStats)\n    for (auto &J : C.getJobs())\n      J.InProcess = false;",
       "#if !TARGET_OS_IPHONE\n  if (C.getJobs().size() > 1 || CCPrintProcessStats)\n    for (auto &J : C.getJobs())\n      J.InProcess = false;\n#endif")
 patch("clang/lib/Driver/Driver.cpp", "#include <unistd.h> // getpid", "#include <unistd.h> // getpid\n" + IOS.rstrip("\n"))
+# A failed in-process cc1 (a fatal "error in backend", a crash) jumps out of its stack, leaving TimerGroups that lived
+# there in the global list. Upstream the driver then buries the timer globals and the process ends; in an app the
+# next clang rebuilt them ("Option 'info-output-file' registered more than once") and walked the dead groups, hanging
+# with the tools' lock held. Instead the host notes the list's head before each run and puts it back after
+# (entry.cpp), and the driver leaves the globals alone.
+patch("llvm/include/llvm/Support/Timer.h", "  LLVM_ABI static void *acquireTimerGlobals();\n",
+      "  LLVM_ABI static void *acquireTimerGlobals();\n\n"
+      "  /// The first group in the list of all groups, for restoreList.\n"
+      "  LLVM_ABI static void *listHead();\n"
+      "  /// Drops the groups added to the list since listHead() returned \\p Head (still live or not: an embedding host\n"
+      "  /// calls it after a run, whose groups were destroyed, leaked or left on a stack it jumped out of).\n"
+      "  LLVM_ABI static void restoreList(void *Head);\n")
+patch("llvm/lib/Support/Timer.cpp", "void *TimerGroup::acquireTimerGlobals() { return ManagedTimerGlobals.claim(); }",
+      "void *TimerGroup::acquireTimerGlobals() { return ManagedTimerGlobals.claim(); }\n\n"
+      "void *TimerGroup::listHead() {\n  sys::SmartScopedLock<true> L(timerLock());\n  return TimerGroupList;\n}\n\n"
+      "void TimerGroup::restoreList(void *Head) {\n  sys::SmartScopedLock<true> L(timerLock());\n"
+      "  TimerGroupList = static_cast<TimerGroup *>(Head);\n  if (TimerGroupList)\n"
+      "    TimerGroupList->Prev = &TimerGroupList;\n}")
+patch("clang/tools/driver/driver.cpp", "  if (!UseNewCC1Process && IsCrash) {\n    // When crashing in -fintegrated-cc1 mode, bury the timer pointers, because\n    // the internal linked list might point to already released stack frames.\n    llvm::BuryPointer(llvm::TimerGroup::acquireTimerGlobals());\n  } else {",
+      "  if (!UseNewCC1Process && IsCrash) {\n#if !TARGET_OS_IPHONE\n    // When crashing in -fintegrated-cc1 mode, bury the timer pointers, because\n    // the internal linked list might point to already released stack frames.\n    llvm::BuryPointer(llvm::TimerGroup::acquireTimerGlobals());\n#endif\n  } else {")
+patch("clang/tools/driver/driver.cpp", '#include "llvm/Support/CrashRecoveryContext.h"\n',
+      '#include "llvm/Support/CrashRecoveryContext.h"\n' + IOS)
+# llvm-ar and llvm-nm keep their options and inputs in file-level globals, set or appended to while parsing: the
+# next run in the same app saw the last one's (`ar rc b.a x.o` then failed on `rc` and on stale environment strings).
+# Each run starts from the defaults.
+patch("llvm/tools/llvm-ar/llvm-ar.cpp", "int llvm_ar_main(int argc, char **argv, const llvm::ToolContext &) {\n  ToolName = argv[0];\n",
+      "int llvm_ar_main(int argc, char **argv, const llvm::ToolContext &) {\n"
+      "  MRILineNumber = 0;\n  ParsingMRIScript = false;\n  PositionalArgs.clear();\n  MRI = false;\n"
+      "  FormatType = Default;\n  Options.clear();\n  BitMode = BitModeTy::Bit32;\n"
+      "  AddAfter = AddBefore = Create = OriginalDates = DisplayMemberOffsets = CompareFullPath = OnlyUpdate = false;\n"
+      "  Verbose = false;\n  Symtab = SymtabWritingMode::NormalSymtab;\n  Deterministic = true;\n  Thin = false;\n"
+      "  AddLibrary = false;\n  RelPos.clear();\n  CountParam = 0;\n  ArchiveName.clear();\n  OutputDir.clear();\n"
+      "  ArchiveBuffers.clear();\n  Archives.clear();\n  Members.clear();\n  Alloc.Reset();\n"
+      "  ToolName = argv[0];\n")
+patch("llvm/tools/llvm-nm/llvm-nm.cpp", "int llvm_nm_main(int argc, char **argv, const llvm::ToolContext &) {\n",
+      "int llvm_nm_main(int argc, char **argv, const llvm::ToolContext &) {\n"
+      "  ArchAll = false;\n  ArchFlags.clear();\n  SegSect.clear();\n  MachOPrintSizeWarning = false;\n"
+      "  PrintAddress = true;\n  MultipleFiles = false;\n  HadError = false;\n")
+# Objective-C for WebAssembly (the app's iOS classes, GNUstep's 1.9 ABI) refers to classes by name at run time: no
+# __objc_class_name_X symbol for each class used, which only forced their definitions in at link time and here would
+# be undefined (iOS's classes are not linked in).
+patch("clang/lib/CodeGen/CGObjCGNU.cpp", "void CGObjCGNU::EmitClassRef(const std::string &className) {\n",
+      "void CGObjCGNU::EmitClassRef(const std::string &className) {\n  if (CGM.getTriple().isWasm())\n    return;\n")
 # abort() (renamed by ios-prefix.h, including in libc++'s inline code) ends the command, not the app.
 with open(root / "llvm/lib/Support/ErrorHandling.cpp") as f:
     text = f.read()

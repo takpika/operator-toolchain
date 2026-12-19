@@ -1,8 +1,9 @@
 #!/bin/bash
 # Links the built LLVM libraries and entry.cpp into llvm.framework for one platform.
-# Usage: framework.sh SRC BUILD iphoneos|iphonesimulator IOS_SYSTEM_XCFRAMEWORK OUT_DIR
+# Usage: framework.sh SRC BUILD iphoneos|iphonesimulator IOS_SYSTEM_XCFRAMEWORK OUT_DIR [SWIFT_BUILD]
+# With SWIFT_BUILD (swift/configure-ios.sh's build of swift-frontend on this LLVM), the framework also has swiftc.
 set -euo pipefail
-SRC=$1; BUILD=$2; PLATFORM=$3; IOS_SYSTEM=$4; OUT=$5
+SRC=$1; BUILD=$2; PLATFORM=$3; IOS_SYSTEM=$4; OUT=$5; SWIFT_BUILD=${6:-}
 HERE=$(cd "$(dirname "$0")" && pwd)
 SDK=$(xcrun --sdk "$PLATFORM" --show-sdk-path)
 case "$PLATFORM" in
@@ -22,16 +23,29 @@ LIBS=$( { libraries "bin/clang-$MAJOR"; libraries bin/lld; libraries bin/llvm-ar
 DRIVER="$BUILD/tools/clang/tools/driver/CMakeFiles/clang.dir"
 WORK="$OUT/work-$PLATFORM"
 mkdir -p "$WORK"
-"$CXX" -target "$TARGET" -isysroot "$SDK" -Os -std=c++17 -fvisibility=hidden -ffile-prefix-map="$SRC"=. -ffile-prefix-map="$HERE"=. -DCLANG_MAJOR="\"$MAJOR\"" -DCLANG_DATA_ID="\"$DATA_ID\"" \
+EXPORTS="$HERE/exports.txt"
+SWIFT_DEFINE=; SWIFT_LINK=
+if [ -n "$SWIFT_BUILD" ]; then
+    # What swift-frontend links, but its main (entry.cpp calls swift::mainEntry): Swift's libraries, the LLVM ones
+    # (the same files as above), the Swift runtime the compiler's Swift code uses, and the paths to find it.
+    swift_link() { grep -A8 "^build bin/swift-frontend:" "$SWIFT_BUILD/build.ninja" | sed -n "s/^ *$1 = //p"; }
+    SWIFT_LIBS=$(swift_link LINK_LIBRARIES | tr ' ' '\n' | grep -v '^$' | grep -v -- '-Wl,-rpath' \
+        | sed "s|^lib/|$SWIFT_BUILD/lib/|")
+    SWIFT_LINK="$(swift_link LINK_PATH) $SWIFT_LIBS $SWIFT_LIBS -lobjc"
+    SWIFT_DEFINE=-DOPERATOR_SWIFT
+    EXPORTS="$WORK/exports.txt"
+    { cat "$HERE/exports.txt"; echo _operator_swift_main; } > "$EXPORTS"
+fi
+"$CXX" -target "$TARGET" -isysroot "$SDK" -Os -std=c++17 -fvisibility=hidden -ffile-prefix-map="$SRC"=. -ffile-prefix-map="$HERE"=. -DCLANG_MAJOR="\"$MAJOR\"" -DCLANG_DATA_ID="\"$DATA_ID\"" $SWIFT_DEFINE \
     -I"$SRC/llvm/include" -I"$BUILD/include" -I"$SRC/lld/include" -c "$HERE/entry.cpp" -o "$WORK/entry.o"
 FW="$OUT/$PLATFORM/llvm.framework"
 rm -rf "$FW"; mkdir -p "$FW"
 # Archives twice, so the order between them does not matter.
 "$CXX" -target "$TARGET" -isysroot "$SDK" -dynamiclib -install_name @rpath/llvm.framework/llvm \
-    -Wl,-dead_strip -Wl,-exported_symbols_list,"$HERE/exports.txt" -F"$IOS_SYSTEM/$SLICE" -framework ios_system \
+    -Wl,-dead_strip -Wl,-exported_symbols_list,"$EXPORTS" -F"$IOS_SYSTEM/$SLICE" -framework ios_system \
     -o "$FW/llvm" "$WORK/entry.o" "$DRIVER/driver.cpp.o" "$DRIVER/cc1_main.cpp.o" "$DRIVER/cc1as_main.cpp.o" \
     "$DRIVER/cc1gen_reproducer_main.cpp.o" "$BUILD/tools/llvm-ar/CMakeFiles/llvm-ar.dir/llvm-ar.cpp.o" \
-    "$BUILD/tools/llvm-nm/CMakeFiles/llvm-nm.dir/llvm-nm.cpp.o" "$OUT/$PLATFORM/libcomponent-ld.a" $LIBS $LIBS
+    "$BUILD/tools/llvm-nm/CMakeFiles/llvm-nm.dir/llvm-nm.cpp.o" "$OUT/$PLATFORM/libcomponent-ld.a" $LIBS $LIBS $SWIFT_LINK
 xcrun strip -x "$FW/llvm"
 cat > "$FW/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

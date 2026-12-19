@@ -94,7 +94,13 @@ int operator_sh_exec(char **argv, char **environment, const char *directory, int
     }
     FILE *in = fdopen(dup(input), "r"), *out = fdopen(dup(output), "w");
     FILE *err = errors == output ? out : fdopen(dup(errors), "w");
-    if (!in || !out || !err) { free(line); return 126; }
+    // The session's streams (what commands it starts get when their thread has none) are other FILEs on the same
+    // descriptors: the stages of a pipeline share the session, and a command ending looks at the session's streams
+    // (fileno locks them) while the next stage may hold its own input's lock, reading, until that command's output
+    // closes (`… | tr … | sed …` hung so).
+    FILE *sessionIn = fdopen(dup(input), "r"), *sessionOut = fdopen(dup(output), "w");
+    FILE *sessionErr = errors == output ? sessionOut : fdopen(dup(errors), "w");
+    if (!in || !out || !err || !sessionIn || !sessionOut || !sessionErr) { free(line); return 126; }
     // The stages of a pipeline start at the same time, on threads of their own; ios_system's session (its streams,
     // directory, current pid) is shared, so one command starts at a time.
     static pthread_mutex_t starting = PTHREAD_MUTEX_INITIALIZER;
@@ -102,7 +108,7 @@ int operator_sh_exec(char **argv, char **environment, const char *directory, int
     ios_switchSession(context);
     set_directory(directory);
     thread_context = (void *)context;
-    ios_setStreams(in, out, err);
+    ios_setStreams(sessionIn, sessionOut, sessionErr);
     thread_stdin = in;
     thread_stdout = out;
     thread_stderr = err;
@@ -116,7 +122,18 @@ int operator_sh_exec(char **argv, char **environment, const char *directory, int
         if (!now || strcmp(now, equals + 1) != 0) ios_setenv(*variable, equals + 1, 1);
         *equals = '=';
     }
+    // ios_system returns without waiting for the command (this file waits below) and then flushes this thread's
+    // streams, which are the command's: a command reading its input (head, waiting for the stage before it) or
+    // writing to a full pipe holds that stream's lock, so the flush waited on it while `starting` was held, and the
+    // stage before could never start (configure's `$cc --version | head -n1` hung so). Holding the locks here until
+    // ios_system has returned lets its flushes through; the command reads and writes once they are released.
+    flockfile(in);
+    flockfile(out);
+    if (err != out) flockfile(err);
     ios_system(line);
+    if (err != out) funlockfile(err);
+    funlockfile(out);
+    funlockfile(in);
     pthread_mutex_unlock(&starting);
     // ios_system can return before the command ends: wait for it (sleeping, not spinning), stopping it when asked.
     // A pid never started (ios_system could not run it) is released after 2 seconds. A command asked to stop gets a
@@ -145,6 +162,9 @@ int operator_sh_exec(char **argv, char **environment, const char *directory, int
     fclose(in);
     fclose(out);
     if (err != out) fclose(err);
+    fclose(sessionIn);
+    fclose(sessionOut);
+    if (sessionErr != sessionOut) fclose(sessionErr);
     free(line);
     return code;
 }

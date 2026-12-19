@@ -1,0 +1,2133 @@
+diff --git a/clang/include/clang/Basic/Attr.td b/clang/include/clang/Basic/Attr.td
+index 2c62f46d4..c1b9bb040 100644
+--- a/clang/include/clang/Basic/Attr.td
++++ b/clang/include/clang/Basic/Attr.td
+@@ -2578,7 +2578,7 @@ def WebAssemblyExportName : InheritableAttr,
+   let Spellings = [Clang<"export_name">];
+   let Args = [StringArgument<"ExportName">];
+   let Documentation = [WebAssemblyExportNameDocs];
+-  let Subjects = SubjectList<[Function], ErrorDiag>;
++  let Subjects = SubjectList<[Function, GlobalVar], ErrorDiag>;
+ }
+ 
+ def WebAssemblyImportModule : InheritableAttr,
+@@ -2586,7 +2586,7 @@ def WebAssemblyImportModule : InheritableAttr,
+   let Spellings = [Clang<"import_module">];
+   let Args = [StringArgument<"ImportModule">];
+   let Documentation = [WebAssemblyImportModuleDocs];
+-  let Subjects = SubjectList<[Function], ErrorDiag>;
++  let Subjects = SubjectList<[Function, GlobalVar], ErrorDiag>;
+ }
+ 
+ def WebAssemblyImportName : InheritableAttr,
+@@ -2594,7 +2594,7 @@ def WebAssemblyImportName : InheritableAttr,
+   let Spellings = [Clang<"import_name">];
+   let Args = [StringArgument<"ImportName">];
+   let Documentation = [WebAssemblyImportNameDocs];
+-  let Subjects = SubjectList<[Function], ErrorDiag>;
++  let Subjects = SubjectList<[Function, GlobalVar], ErrorDiag>;
+ }
+ 
+ def NoSplitStack : InheritableAttr {
+diff --git a/clang/include/clang/Basic/DiagnosticSemaKinds.td b/clang/include/clang/Basic/DiagnosticSemaKinds.td
+index 2cb79b6ba..9c629b6eb 100644
+--- a/clang/include/clang/Basic/DiagnosticSemaKinds.td
++++ b/clang/include/clang/Basic/DiagnosticSemaKinds.td
+@@ -13483,11 +13483,11 @@ def err_builtin_matrix_invalid_member
+     : Error<"invalid matrix member '%0' expected %1">;
+ 
+ def warn_mismatched_import : Warning<
+-  "import %select{module|name}0 (%1) does not match the import %select{module|name}0 (%2) of the "
++  "%select{import module|import name|export name}0 (%1) does not match the %select{import module|import name|export name}0 (%2) of the "
+   "previous declaration">,
+   InGroup<IgnoredAttributes>;
+ def warn_import_on_definition : Warning<
+-  "import %select{module|name}0 cannot be applied to a function with a definition">,
++  "import %select{module|name}0 cannot be applied to a %select{function|variable}1 with a definition">,
+   InGroup<IgnoredAttributes>;
+ 
+ def err_preserve_field_info_not_field : Error<
+diff --git a/clang/include/clang/CodeGen/CodeGenABITypes.h b/clang/include/clang/CodeGen/CodeGenABITypes.h
+index 627dd0f04..3889bef1c 100644
+--- a/clang/include/clang/CodeGen/CodeGenABITypes.h
++++ b/clang/include/clang/CodeGen/CodeGenABITypes.h
+@@ -227,6 +227,17 @@ llvm::Function *getObjCDirectMethodCallee(CodeGenModule &CGM,
+                                           bool ReceiverCanBeNull,
+                                           bool ClassObjectCanBeUnrealized);
+ 
++/// Returns a function that initializes the vtable pointers of an object of the
++/// polymorphic class \p RD, which must not have virtual bases, the way the
++/// constructors of \p RD do once its base subobjects are constructed.
++llvm::Function *getOrCreateVTablePointerInitializer(CodeGenModule &CGM,
++                                                    const CXXRecordDecl *RD);
++
++/// Emit what the Itanium C++ ABI emits alongside a definition of the virtual
++/// method \p MD, for a client that defines \p MD's body itself rather than
++/// through a C++ definition.
++void emitVirtualMethodTables(CodeGenModule &CGM, const CXXMethodDecl *MD);
++
+ }  // end namespace CodeGen
+ }  // end namespace clang
+ 
+diff --git a/clang/include/clang/CodeGen/ConstantInitBuilder.h b/clang/include/clang/CodeGen/ConstantInitBuilder.h
+index 28d4764b6..2560aa27d 100644
+--- a/clang/include/clang/CodeGen/ConstantInitBuilder.h
++++ b/clang/include/clang/CodeGen/ConstantInitBuilder.h
+@@ -207,6 +207,12 @@ public:
+                         const PointerAuthSchema &Schema, GlobalDecl CalleeDecl,
+                         QualType CalleeType);
+ 
++  /// Add a signed pointer using the given pointer authentication schema.
++  void addSignedPointer(llvm::Constant *pointer,
++                        unsigned key,
++                        bool useAddressDiscrimination,
++                        llvm::ConstantInt *otherDiscriminator);
++
+   /// Add a null pointer of a specific type.
+   void addNullPointer(llvm::PointerType *ptrTy) {
+     add(llvm::ConstantPointerNull::get(ptrTy));
+diff --git a/clang/include/clang/CodeGen/SwiftCallingConv.h b/clang/include/clang/CodeGen/SwiftCallingConv.h
+index d7a0c8469..7dbe3f55e 100644
+--- a/clang/include/clang/CodeGen/SwiftCallingConv.h
++++ b/clang/include/clang/CodeGen/SwiftCallingConv.h
+@@ -41,6 +41,7 @@ namespace swiftcall {
+ class SwiftAggLowering {
+   CodeGenModule &CGM;
+ 
++public:
+   struct StorageEntry {
+     CharUnits Begin;
+     CharUnits End;
+@@ -50,10 +51,15 @@ class SwiftAggLowering {
+       return End - Begin;
+     }
+   };
++
++private:
+   SmallVector<StorageEntry, 4> Entries;
+   bool Finished = false;
+ 
+ public:
++  using DecompositionCallback =
++      llvm::function_ref<void(const StorageEntry &entry)>;
++
+   SwiftAggLowering(CodeGenModule &CGM) : CGM(CGM) {}
+ 
+   void addOpaqueData(CharUnits begin, CharUnits end) {
+@@ -67,6 +73,16 @@ public:
+   void addTypedData(llvm::Type *type, CharUnits begin);
+   void addTypedData(llvm::Type *type, CharUnits begin, CharUnits end);
+ 
++  void decomposeTypedData(QualType type, CharUnits begin,
++                          DecompositionCallback callback) const;
++  void decomposeTypedData(const RecordDecl *record, CharUnits begin,
++                          DecompositionCallback callback) const;
++  void decomposeTypedData(const RecordDecl *record, CharUnits begin,
++                          const ASTRecordLayout &layout,
++                          DecompositionCallback callback) const;
++  void addDecomposedData(const StorageEntry &entry,
++                         CharUnits additionalOffset = CharUnits::Zero());
++
+   void finish();
+ 
+   /// Does this lowering require passing any data?
+@@ -88,6 +104,8 @@ public:
+   ///   passed indirectly as an argument
+   bool shouldPassIndirectly(bool asReturnValue) const;
+ 
++  bool shouldReturnTypedErrorIndirectly() const;
++
+   using EnumerationCallback =
+     llvm::function_ref<void(CharUnits offset, CharUnits end, llvm::Type *type)>;
+ 
+@@ -108,8 +126,9 @@ public:
+   std::pair<llvm::StructType*, llvm::Type*> getCoerceAndExpandTypes() const;
+ 
+ private:
+-  void addBitFieldData(const FieldDecl *field, CharUnits begin,
+-                       uint64_t bitOffset);
++  void decomposeBitFieldData(const FieldDecl *field, CharUnits begin,
++                             uint64_t bitOffset,
++                             DecompositionCallback callback) const;
+   void addLegalTypedData(llvm::Type *type, CharUnits begin, CharUnits end);
+   void addEntry(llvm::Type *type, CharUnits begin, CharUnits end);
+   void splitVectorEntry(unsigned index);
+diff --git a/clang/include/clang/DependencyScanning/DependencyGraph.h b/clang/include/clang/DependencyScanning/DependencyGraph.h
+index aea33c78b..b349ec0d7 100644
+--- a/clang/include/clang/DependencyScanning/DependencyGraph.h
++++ b/clang/include/clang/DependencyScanning/DependencyGraph.h
+@@ -82,6 +82,10 @@ struct ModuleDeps {
+   /// Whether this is a "system" module.
+   bool IsSystem;
+ 
++  /// Whether this module is defined in a private module map
++  /// (i.e. a module.private.modulemap file). (For Swift.)
++  bool ModuleMapIsPrivate = false;
++
+   /// Whether this module is fully composed of file & module inputs from
+   /// locations likely to stay the same across the active development and build
+   /// cycle. For example, when all those input paths only resolve in Sysroot.
+@@ -126,6 +130,11 @@ struct ModuleDeps {
+   /// module. Does not include argv[0].
+   const std::vector<std::string> &getBuildArguments() const;
+ 
++  /// Get a copy of the underlying CompilerInvocation before calling
++  /// `getBuildArguments`. (For Swift, which edits it before taking the
++  /// arguments.)
++  CowCompilerInvocation getUnderlyingCompilerInvocation() const;
++
+ private:
+   friend class ModuleDepCollector;
+   friend class ModuleDepCollectorPP;
+diff --git a/clang/include/clang/Driver/Driver.h b/clang/include/clang/Driver/Driver.h
+index eece9ac52..724fafe08 100644
+--- a/clang/include/clang/Driver/Driver.h
++++ b/clang/include/clang/Driver/Driver.h
+@@ -761,6 +761,7 @@ private:
+   /// option.
+   void setDriverMode(StringRef DriverModeValue);
+ 
++public: // for Swift.
+   /// Retrieves a ToolChain for a particular \p Target triple.
+   ///
+   /// Will cache ToolChains for the life of the driver object, and create them
+@@ -768,6 +769,8 @@ private:
+   const ToolChain &getToolChain(const llvm::opt::ArgList &Args,
+                                 const llvm::Triple &Target) const;
+ 
++private:
++
+   /// Retrieves a ToolChain for a particular \p Target triple for offloading.
+   ///
+   /// Will cache ToolChains for the life of the driver object, and create them
+diff --git a/clang/include/clang/Frontend/SerializedDiagnostics.h b/clang/include/clang/Frontend/SerializedDiagnostics.h
+index 6464693c1..2b76e2922 100644
+--- a/clang/include/clang/Frontend/SerializedDiagnostics.h
++++ b/clang/include/clang/Frontend/SerializedDiagnostics.h
+@@ -32,8 +32,9 @@ enum RecordIDs {
+   RECORD_CATEGORY,
+   RECORD_FILENAME,
+   RECORD_FIXIT,
++  RECORD_SOURCE_FILE_CONTENTS, // Swift writes the contents of generated source files.
+   RECORD_FIRST = RECORD_VERSION,
+-  RECORD_LAST = RECORD_FIXIT
++  RECORD_LAST = RECORD_SOURCE_FILE_CONTENTS
+ };
+ 
+ /// A stable version of DiagnosticIDs::Level.
+diff --git a/clang/include/clang/Index/IndexSymbol.h b/clang/include/clang/Index/IndexSymbol.h
+index 4a7f523b8..ca014f8e6 100644
+--- a/clang/include/clang/Index/IndexSymbol.h
++++ b/clang/include/clang/Index/IndexSymbol.h
+@@ -60,6 +60,8 @@ enum class SymbolKind : uint8_t {
+   NonTypeTemplateParm,
+ 
+   Concept, /// C++20 concept.
++
++  CommentTag,
+ };
+ 
+ enum class SymbolLanguage : uint8_t {
+@@ -81,9 +83,34 @@ enum class SymbolSubKind : uint8_t {
+   UsingEnum,
+   UsingClass,
+   UsingStruct,
++
++  // Swift sub-kinds
++
++  SwiftAccessorWillSet,
++  SwiftAccessorDidSet,
++  SwiftAccessorAddressor,
++  SwiftAccessorMutableAddressor,
++  SwiftAccessorRead,
++  SwiftAccessorModify,
++
++  SwiftExtensionOfStruct,
++  SwiftExtensionOfClass,
++  SwiftExtensionOfEnum,
++  SwiftExtensionOfProtocol,
++
++  SwiftPrefixOperator,
++  SwiftPostfixOperator,
++  SwiftInfixOperator,
++
++  SwiftSubscript,
++  SwiftAssociatedType,
++  SwiftGenericTypeParam,
++  SwiftAccessorInit,
++  SwiftAccessorBorrow,
++  SwiftAccessorMutate,
+ };
+ 
+-typedef uint16_t SymbolPropertySet;
++typedef uint32_t SymbolPropertySet;
+ /// Set of properties that provide additional info about a symbol.
+ enum class SymbolProperty : SymbolPropertySet {
+   Generic                       = 1 << 0,
+@@ -96,9 +123,34 @@ enum class SymbolProperty : SymbolPropertySet {
+   Local                         = 1 << 7,
+   /// Symbol is part of a protocol interface.
+   ProtocolInterface             = 1 << 8,
++
++  /// --- Swift-only properties
++
++  /// Whether this is a `async` function.
++  SwiftAsync = 1 << 16,
++
++  /// Swift Access control levels, packed into 3 bits.
++  ///
++  /// Use \c applyForEachSymbolProperty or \c
++  /// getSwiftAccessLevelFromSymbolPropertySet to correctly unpack these from a
++  /// \c SymbolPropertySet.
++  SwiftAccessControlLessThanFilePrivate = 1 << 17,
++  SwiftAccessControlFilePrivate = 1 << 18,
++  SwiftAccessControlInternal = 1 << 18 | 1 << 17,
++  SwiftAccessControlPackage = 1 << 19,
++  SwiftAccessControlSPI = 1 << 19 | 1 << 17,
++  SwiftAccessControlPublic = 1 << 19 | 1 << 18,
+ };
+ static const unsigned SymbolPropertyBitNum = 9;
+ 
++/// The Swift access level is bit-packed into `SymbolPropertySet` so we can't
++/// easily apply a \c SymbolProperty bit-mask to a \c SymbolPropertySet to check
++/// for the access level. This function extracts the access level from a \c
++/// SymbolPropertySet. It guarantees to only ever return a \c
++/// SwiftAccessControl* case of \c SymbolProperty.
++std::optional<SymbolProperty>
++    getSwiftAccessLevelFromSymbolPropertySet(SymbolPropertySet);
++
+ /// Set of roles that are attributed to symbol occurrences.
+ ///
+ /// Low 9 bits of clang-c/include/Index.h CXSymbolRole mirrors this enum.
+diff --git a/clang/include/clang/Sema/SemaWasm.h b/clang/include/clang/Sema/SemaWasm.h
+index f82590755..c70cda259 100644
+--- a/clang/include/clang/Sema/SemaWasm.h
++++ b/clang/include/clang/Sema/SemaWasm.h
+@@ -44,6 +44,8 @@ public:
+   mergeImportNameAttr(Decl *D, const WebAssemblyImportNameAttr &AL);
+   WebAssemblyImportModuleAttr *
+   mergeImportModuleAttr(Decl *D, const WebAssemblyImportModuleAttr &AL);
++  WebAssemblyExportNameAttr *
++  mergeExportNameAttr(Decl *D, const WebAssemblyExportNameAttr &AL);
+ 
+   void handleWebAssemblyExportNameAttr(Decl *D, const ParsedAttr &AL);
+   void handleWebAssemblyImportModuleAttr(Decl *D, const ParsedAttr &AL);
+diff --git a/clang/lib/CodeGen/ABIInfo.cpp b/clang/lib/CodeGen/ABIInfo.cpp
+index eede3b54d..cc605e32b 100644
+--- a/clang/lib/CodeGen/ABIInfo.cpp
++++ b/clang/lib/CodeGen/ABIInfo.cpp
+@@ -300,6 +300,15 @@ bool SwiftABIInfo::shouldPassIndirectly(ArrayRef<llvm::Type *> ComponentTys,
+   return occupiesMoreThan(ComponentTys, /*total=*/4);
+ }
+ 
++bool SwiftABIInfo::shouldReturnTypedErrorIndirectly(
++    ArrayRef<llvm::Type *> ComponentTys) const {
++  for (llvm::Type *type : ComponentTys) {
++    if (!type->isIntegerTy() && !type->isPointerTy())
++      return true;
++  }
++  return shouldPassIndirectly(ComponentTys, /*AsReturnValue=*/true);
++}
++
+ bool SwiftABIInfo::isLegalVectorType(CharUnits VectorSize, llvm::Type *EltTy,
+                                      unsigned NumElts) const {
+   // The default implementation of this assumes that the target guarantees
+diff --git a/clang/lib/CodeGen/ABIInfo.h b/clang/lib/CodeGen/ABIInfo.h
+index 4563154d5..1541a6746 100644
+--- a/clang/lib/CodeGen/ABIInfo.h
++++ b/clang/lib/CodeGen/ABIInfo.h
+@@ -178,6 +178,11 @@ public:
+ 
+   /// Returns true if swifterror is lowered to a register by the target ABI.
+   bool isSwiftErrorInRegister() const { return SwiftErrorInRegister; };
++
++  /// Whether a typed error with these components is returned indirectly.
++  /// (For Swift's typed throws.)
++  virtual bool
++  shouldReturnTypedErrorIndirectly(ArrayRef<llvm::Type *> ComponentTys) const;
+ };
+ } // end namespace CodeGen
+ } // end namespace clang
+diff --git a/clang/lib/CodeGen/CGVTables.cpp b/clang/lib/CodeGen/CGVTables.cpp
+index 9e4218646..32bc831ab 100644
+--- a/clang/lib/CodeGen/CGVTables.cpp
++++ b/clang/lib/CodeGen/CGVTables.cpp
+@@ -1126,6 +1126,10 @@ CodeGenModule::getVTableLinkage(const CXXRecordDecl *RD) {
+     const FunctionDecl *def = nullptr;
+     if (keyFunction && keyFunction->hasBody(def))
+       keyFunction = cast<CXXMethodDecl>(def);
++    else if (keyFunction && hasClientDefinedKeyFunction(RD))
++      // The client defines the key function's body itself, so the vtable is
++      // defined here just as if that body were in this translation unit.
++      def = keyFunction;
+ 
+     bool IsExternalDefinition =
+         IsInNamedModule ? RD->shouldEmitInExternalSource() : !def;
+@@ -1281,7 +1285,7 @@ bool CodeGenVTables::isVTableExternal(const CXXRecordDecl *RD) {
+ 
+   // Otherwise, if we don't have a definition of the key function, the
+   // vtable must be defined somewhere else.
+-  return !keyFunction->hasBody();
++  return !keyFunction->hasBody() && !CGM.hasClientDefinedKeyFunction(RD);
+ }
+ 
+ /// Given that we're currently at the end of the translation unit, and
+diff --git a/clang/lib/CodeGen/CodeGenABITypes.cpp b/clang/lib/CodeGen/CodeGenABITypes.cpp
+index aad286f3d..e8bcd1a61 100644
+--- a/clang/lib/CodeGen/CodeGenABITypes.cpp
++++ b/clang/lib/CodeGen/CodeGenABITypes.cpp
+@@ -17,6 +17,7 @@
+ 
+ #include "clang/CodeGen/CodeGenABITypes.h"
+ #include "CGCXXABI.h"
++#include "CGDebugInfo.h"
+ #include "CGRecordLayout.h"
+ #include "CodeGenFunction.h"
+ #include "CodeGenModule.h"
+@@ -134,3 +135,101 @@ llvm::Value *CodeGen::getCXXDestructorImplicitParam(
+   return CGM.getCXXABI().getCXXDestructorImplicitParam(
+       CGF, D, Type, ForVirtualBase, Delegating);
+ }
++
++llvm::Function *
++CodeGen::getOrCreateVTablePointerInitializer(CodeGenModule &CGM,
++                                             const CXXRecordDecl *RD) {
++  assert(RD->isDynamicClass() && "class has no vtable");
++  // The vtable pointers of virtual bases depend on the constructor that
++  // initializes them (e.g. through a VTT).
++  assert(!RD->getNumVBases() && "class has virtual bases");
++
++  ASTContext &Ctx = CGM.getContext();
++  CanQualType RecordTy = Ctx.getCanonicalTagType(RD);
++
++  SmallString<128> Name("__clang_vtable_ptr_init.");
++  {
++    llvm::raw_svector_ostream Out(Name);
++    CGM.getCXXABI().getMangleContext().mangleCanonicalTypeName(RecordTy, Out);
++  }
++  if (llvm::Function *Fn = CGM.getModule().getFunction(Name))
++    return Fn;
++
++  if (!CGM.getVTables().isVTableExternal(RD))
++    CGM.EmitVTable(const_cast<CXXRecordDecl *>(RD));
++
++  auto *ThisDecl =
++      ImplicitParamDecl::Create(Ctx, Ctx.VoidPtrTy, ImplicitParamKind::Other);
++  FunctionArgList Args{ThisDecl};
++  const CGFunctionInfo &FI =
++      CGM.getTypes().arrangeBuiltinFunctionDeclaration(Ctx.VoidTy, Args);
++  llvm::Function *Fn = llvm::Function::Create(
++      CGM.getTypes().GetFunctionType(FI), llvm::GlobalValue::LinkOnceODRLinkage,
++      Name, &CGM.getModule());
++  Fn->setVisibility(llvm::GlobalValue::HiddenVisibility);
++  Fn->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
++  if (CGM.supportsCOMDAT())
++    Fn->setComdat(CGM.getModule().getOrInsertComdat(Name));
++  CGM.SetLLVMFunctionAttributes(GlobalDecl(), FI, Fn, /*IsThunk=*/false);
++  CGM.SetLLVMFunctionAttributesForDefinition(nullptr, Fn); // clang 23 takes a Decl
++  Fn->setDoesNotThrow();
++
++  CodeGenFunction CGF(CGM);
++  CGF.StartFunction(GlobalDecl(), Ctx.VoidTy, Fn, FI, Args);
++  auto AL = ApplyDebugLocation::CreateArtificial(CGF);
++  Address This(CGF.Builder.CreateLoad(CGF.GetAddrOfLocalVar(ThisDecl)),
++               CGF.ConvertTypeForMem(RecordTy),
++               CGM.getClassPointerAlignment(RD), KnownNonNull);
++
++  // This follows CodeGenFunction::InitializeVTablePointers, for an object that
++  // is not `this` and that has no virtual bases.
++  if (CGM.getCXXABI().doStructorsInitializeVPtrs(RD)) {
++    unsigned GlobalsAS = CGM.getDataLayout().getDefaultGlobalsAddressSpace();
++    llvm::Type *PtrTy = llvm::PointerType::get(CGM.getLLVMContext(), GlobalsAS);
++    for (const CodeGenFunction::VPtr &Vptr : CGF.getVTablePointers(RD)) {
++      llvm::Value *AddressPoint =
++          CGM.getCXXABI().getVTableAddressPointInStructor(
++              CGF, Vptr.VTableClass, Vptr.Base, Vptr.NearestVBase);
++      if (!AddressPoint)
++        continue;
++
++      Address VTableField =
++          CGF.Builder
++              .CreateConstInBoundsByteGEP(This.withElementType(CGF.Int8Ty),
++                                          Vptr.Base.getBaseOffset())
++              .withElementType(PtrTy);
++      if (auto AuthInfo = CGM.getVTablePointerAuthInfo(
++              &CGF, Vptr.Base.getBase(), VTableField.emitRawPointer(CGF)))
++        AddressPoint = CGF.EmitPointerAuthSign(*AuthInfo, AddressPoint);
++
++      llvm::StoreInst *Store = CGF.Builder.CreateStore(AddressPoint, VTableField);
++      CGM.DecorateInstructionWithTBAA(Store,
++                                      CGM.getTBAAVTablePtrAccessInfo(PtrTy));
++      if (CGM.getCodeGenOpts().OptimizationLevel > 0 &&
++          CGM.getCodeGenOpts().StrictVTablePointers)
++        CGM.DecorateInstructionWithInvariantGroup(Store, Vptr.VTableClass);
++    }
++  }
++
++  CGF.FinishFunction();
++  return Fn;
++}
++
++void CodeGen::emitVirtualMethodTables(CodeGenModule &CGM,
++                                      const CXXMethodDecl *MD) {
++  // TODO: A destructor is not supported yet.
++  assert(!isa<CXXDestructorDecl>(MD) && "destructors are not supported");
++
++  if (!MD->isVirtual())
++    return;
++
++  // The vtable, VTT, and RTTI are emitted with the key function's definition.
++  const CXXRecordDecl *RD = MD->getParent();
++  if (CGM.getContext().getCurrentKeyFunction(RD) == MD->getCanonicalDecl()) {
++    CGM.noteClientDefinedKeyFunction(RD);
++    CGM.EmitVTable(const_cast<CXXRecordDecl *>(RD));
++  }
++
++  // A method's adjusting thunks are emitted with its definition.
++  CGM.getVTables().EmitThunks(GlobalDecl(MD));
++}
+diff --git a/clang/lib/CodeGen/CodeGenModule.h b/clang/lib/CodeGen/CodeGenModule.h
+index f62c761be..4892c80fa 100644
+--- a/clang/lib/CodeGen/CodeGenModule.h
++++ b/clang/lib/CodeGen/CodeGenModule.h
+@@ -486,6 +486,10 @@ private:
+   /// A queue of (optional) vtables that may be emitted opportunistically.
+   std::vector<const CXXRecordDecl *> OpportunisticVTables;
+ 
++  /// Classes whose key function is defined by the client of this module rather
++  /// than by a C++ body in the AST.
++  llvm::SmallPtrSet<const CXXRecordDecl *, 4> ClientDefinedKeyFunctions;
++
+   /// List of global values which are required to be present in the object file;
+   /// bitcast to i8*. This is used for forcing visibility of symbols which may
+   /// otherwise be optimized out.
+@@ -1546,6 +1550,15 @@ public:
+ 
+   void EmitVTable(CXXRecordDecl *Class);
+ 
++  /// Note that the client of this module defines the body of \p RD's key
++  /// function itself, without a C++ definition in the AST.
++  void noteClientDefinedKeyFunction(const CXXRecordDecl *RD) {
++    ClientDefinedKeyFunctions.insert(RD);
++  }
++  bool hasClientDefinedKeyFunction(const CXXRecordDecl *RD) const {
++    return ClientDefinedKeyFunctions.contains(RD);
++  }
++
+   void RefreshTypeCacheForClass(const CXXRecordDecl *Class);
+ 
+   /// Appends Opts to the "llvm.linker.options" metadata value.
+diff --git a/clang/lib/CodeGen/ConstantInitBuilder.cpp b/clang/lib/CodeGen/ConstantInitBuilder.cpp
+index 7b3e7aea0..f016271db 100644
+--- a/clang/lib/CodeGen/ConstantInitBuilder.cpp
++++ b/clang/lib/CodeGen/ConstantInitBuilder.cpp
+@@ -314,3 +314,19 @@ void ConstantAggregateBuilderBase::addSignedPointer(
+       Pointer, Schema, StorageAddress, CalleeDecl, CalleeType);
+   add(SignedPointer);
+ }
++
++/// Sign the given pointer and add it to the constant initializer
++/// currently being built.
++void ConstantAggregateBuilderBase::addSignedPointer(
++    llvm::Constant *pointer, unsigned key,
++    bool useAddressDiscrimination, llvm::ConstantInt *otherDiscriminator) {
++  llvm::Constant *storageAddress = nullptr;
++  if (useAddressDiscrimination) {
++    storageAddress = getAddrOfCurrentPosition(pointer->getType());
++  }
++
++  llvm::Constant *signedPointer =
++    Builder.CGM.getConstantSignedPointer(pointer, key, storageAddress,
++                                         otherDiscriminator);
++  add(signedPointer);
++}
+diff --git a/clang/lib/CodeGen/SwiftCallingConv.cpp b/clang/lib/CodeGen/SwiftCallingConv.cpp
+index 209654303..03fd97bc4 100644
+--- a/clang/lib/CodeGen/SwiftCallingConv.cpp
++++ b/clang/lib/CodeGen/SwiftCallingConv.cpp
+@@ -62,11 +62,18 @@ static CharUnits getTypeAllocSize(CodeGenModule &CGM, llvm::Type *type) {
+ }
+ 
+ void SwiftAggLowering::addTypedData(QualType type, CharUnits begin) {
++  decomposeTypedData(type, begin, [this](const StorageEntry &entry) {
++    addDecomposedData(entry);
++  });
++}
++
++void SwiftAggLowering::decomposeTypedData(
++    QualType type, CharUnits begin, DecompositionCallback callback) const {
+   // Deal with various aggregate types as special cases:
+ 
+   // Record types.
+   if (auto recType = type->getAsCanonical<RecordType>()) {
+-    addTypedData(recType->getDecl(), begin);
++    decomposeTypedData(recType->getDecl(), begin, callback);
+ 
+     // Array types.
+   } else if (type->isArrayType()) {
+@@ -78,7 +85,7 @@ void SwiftAggLowering::addTypedData(QualType type, CharUnits begin) {
+     QualType eltType = arrayType->getElementType();
+     auto eltSize = CGM.getContext().getTypeSizeInChars(eltType);
+     for (uint64_t i = 0, e = arrayType->getZExtSize(); i != e; ++i) {
+-      addTypedData(eltType, begin + i * eltSize);
++      decomposeTypedData(eltType, begin + i * eltSize, callback);
+     }
+ 
+   // Complex types.
+@@ -86,13 +93,17 @@ void SwiftAggLowering::addTypedData(QualType type, CharUnits begin) {
+     auto eltType = complexType->getElementType();
+     auto eltSize = CGM.getContext().getTypeSizeInChars(eltType);
+     auto eltLLVMType = CGM.getTypes().ConvertType(eltType);
+-    addTypedData(eltLLVMType, begin, begin + eltSize);
+-    addTypedData(eltLLVMType, begin + eltSize, begin + 2 * eltSize);
++    StorageEntry first{begin, begin + eltSize, eltLLVMType};
++    callback(first);
++    StorageEntry second{begin + eltSize, begin + 2 * eltSize, eltLLVMType};
++    callback(second);
+ 
+   // Member pointer types.
+   } else if (type->getAs<MemberPointerType>()) {
+-    // Just add it all as opaque.
+-    addOpaqueData(begin, begin + CGM.getContext().getTypeSizeInChars(type));
++    // Just emit it all as opaque.
++    StorageEntry entry{begin, begin + CGM.getContext().getTypeSizeInChars(type),
++                       nullptr};
++    callback(entry);
+ 
+     // Atomic types.
+   } else if (const auto *atomicType = type->getAs<AtomicType>()) {
+@@ -100,35 +111,56 @@ void SwiftAggLowering::addTypedData(QualType type, CharUnits begin) {
+     auto atomicSize = CGM.getContext().getTypeSizeInChars(atomicType);
+     auto valueSize = CGM.getContext().getTypeSizeInChars(valueType);
+ 
+-    addTypedData(atomicType->getValueType(), begin);
++    decomposeTypedData(atomicType->getValueType(), begin, callback);
+ 
+     // Add atomic padding.
+     auto atomicPadding = atomicSize - valueSize;
+-    if (atomicPadding > CharUnits::Zero())
+-      addOpaqueData(begin + valueSize, begin + atomicSize);
++    if (atomicPadding > CharUnits::Zero()) {
++      StorageEntry padding{begin + valueSize, begin + atomicSize, nullptr};
++      callback(padding);
++    }
+ 
+     // Everything else is scalar and should not convert as an LLVM aggregate.
+   } else {
+     // We intentionally convert as !ForMem because we want to preserve
+     // that a type was an i1.
+     auto *llvmType = CGM.getTypes().ConvertType(type);
+-    addTypedData(llvmType, begin);
++    StorageEntry entry{begin, begin + getTypeStoreSize(CGM, llvmType),
++                       llvmType};
++    callback(entry);
+   }
+ }
+ 
+ void SwiftAggLowering::addTypedData(const RecordDecl *record, CharUnits begin) {
+-  addTypedData(record, begin, CGM.getContext().getASTRecordLayout(record));
++  decomposeTypedData(record, begin, [this](const StorageEntry &entry) {
++    addDecomposedData(entry);
++  });
+ }
+ 
+ void SwiftAggLowering::addTypedData(const RecordDecl *record, CharUnits begin,
+                                     const ASTRecordLayout &layout) {
++  decomposeTypedData(record, begin, layout, [this](const StorageEntry &entry) {
++    addDecomposedData(entry);
++  });
++}
++
++void SwiftAggLowering::decomposeTypedData(
++    const RecordDecl *record, CharUnits begin,
++    DecompositionCallback callback) const {
++  decomposeTypedData(record, begin, CGM.getContext().getASTRecordLayout(record),
++                     callback);
++}
++
++void SwiftAggLowering::decomposeTypedData(
++    const RecordDecl *record, CharUnits begin, const ASTRecordLayout &layout,
++    DecompositionCallback callback) const {
+   // Unions are a special case.
+   if (record->isUnion()) {
+     for (auto *field : record->fields()) {
+       if (field->isBitField()) {
+-        addBitFieldData(field, begin, 0);
++        decomposeBitFieldData(field, begin, 0, callback);
+       } else {
+-        addTypedData(field->getType(), begin);
++        decomposeTypedData(field->getType(), begin, callback);
+       }
+     }
+     return;
+@@ -143,7 +175,9 @@ void SwiftAggLowering::addTypedData(const RecordDecl *record, CharUnits begin,
+   if (cxxRecord) {
+     //   - a v-table pointer, if the class adds its own
+     if (layout.hasOwnVFPtr()) {
+-      addTypedData(CGM.Int8PtrTy, begin);
++      StorageEntry entry{begin, begin + getTypeStoreSize(CGM, CGM.Int8PtrTy),
++                         CGM.Int8PtrTy};
++      callback(entry);
+     }
+ 
+     //   - non-virtual bases
+@@ -151,12 +185,17 @@ void SwiftAggLowering::addTypedData(const RecordDecl *record, CharUnits begin,
+       if (baseSpecifier.isVirtual()) continue;
+ 
+       auto baseRecord = baseSpecifier.getType()->getAsCXXRecordDecl();
+-      addTypedData(baseRecord, begin + layout.getBaseClassOffset(baseRecord));
++      decomposeTypedData(
++          baseRecord, begin + layout.getBaseClassOffset(baseRecord), callback);
+     }
+ 
+     //   - a vbptr if the class adds its own
+     if (layout.hasOwnVBPtr()) {
+-      addTypedData(CGM.Int8PtrTy, begin + layout.getVBPtrOffset());
++      auto vbPtrBegin = begin + layout.getVBPtrOffset();
++      StorageEntry entry{vbPtrBegin,
++                         vbPtrBegin + getTypeStoreSize(CGM, CGM.Int8PtrTy),
++                         CGM.Int8PtrTy};
++      callback(entry);
+     }
+   }
+ 
+@@ -164,10 +203,12 @@ void SwiftAggLowering::addTypedData(const RecordDecl *record, CharUnits begin,
+   for (auto *field : record->fields()) {
+     auto fieldOffsetInBits = layout.getFieldOffset(field->getFieldIndex());
+     if (field->isBitField()) {
+-      addBitFieldData(field, begin, fieldOffsetInBits);
++      decomposeBitFieldData(field, begin, fieldOffsetInBits, callback);
+     } else {
+-      addTypedData(field->getType(),
+-              begin + CGM.getContext().toCharUnitsFromBits(fieldOffsetInBits));
++      decomposeTypedData(
++          field->getType(),
++          begin + CGM.getContext().toCharUnitsFromBits(fieldOffsetInBits),
++          callback);
+     }
+   }
+ 
+@@ -176,14 +217,25 @@ void SwiftAggLowering::addTypedData(const RecordDecl *record, CharUnits begin,
+     //   - virtual bases
+     for (auto &vbaseSpecifier : cxxRecord->vbases()) {
+       auto baseRecord = vbaseSpecifier.getType()->getAsCXXRecordDecl();
+-      addTypedData(baseRecord, begin + layout.getVBaseClassOffset(baseRecord));
++      decomposeTypedData(
++          baseRecord, begin + layout.getVBaseClassOffset(baseRecord), callback);
+     }
+   }
+ }
+ 
+-void SwiftAggLowering::addBitFieldData(const FieldDecl *bitfield,
+-                                       CharUnits recordBegin,
+-                                       uint64_t bitfieldBitBegin) {
++void SwiftAggLowering::addDecomposedData(const StorageEntry &entry,
++                                         CharUnits additionalOffset) {
++  auto begin = entry.Begin + additionalOffset;
++  auto end = entry.End + additionalOffset;
++  if (entry.Type)
++    addTypedData(entry.Type, begin, end);
++  else
++    addOpaqueData(begin, end);
++}
++
++void SwiftAggLowering::decomposeBitFieldData(
++    const FieldDecl *bitfield, CharUnits recordBegin, uint64_t bitfieldBitBegin,
++    DecompositionCallback callback) const {
+   assert(bitfield->isBitField());
+   auto &ctx = CGM.getContext();
+   auto width = bitfield->getBitWidthValue();
+@@ -200,8 +252,9 @@ void SwiftAggLowering::addBitFieldData(const FieldDecl *bitfield,
+   uint64_t bitfieldBitLast = bitfieldBitBegin + width - 1;
+   CharUnits bitfieldByteEnd =
+     ctx.toCharUnitsFromBits(bitfieldBitLast) + CharUnits::One();
+-  addOpaqueData(recordBegin + bitfieldByteBegin,
+-                recordBegin + bitfieldByteEnd);
++  StorageEntry entry{recordBegin + bitfieldByteBegin,
++                     recordBegin + bitfieldByteEnd, nullptr};
++  callback(entry);
+ }
+ 
+ void SwiftAggLowering::addTypedData(llvm::Type *type, CharUnits begin) {
+@@ -643,6 +696,27 @@ bool SwiftAggLowering::shouldPassIndirectly(bool asReturnValue) const {
+   return getSwiftABIInfo(CGM).shouldPassIndirectly(componentTys, asReturnValue);
+ }
+ 
++bool SwiftAggLowering::shouldReturnTypedErrorIndirectly() const {
++  assert(Finished && "haven't yet finished lowering");
++
++  // Empty types don't need to be passed indirectly.
++  if (Entries.empty())
++    return false;
++
++  // Avoid copying the array of types when there's just a single element.
++  if (Entries.size() == 1) {
++    return getSwiftABIInfo(CGM).shouldReturnTypedErrorIndirectly(
++        Entries.back().Type);
++  }
++
++  SmallVector<llvm::Type *, 8> componentTys;
++  componentTys.reserve(Entries.size());
++  for (auto &entry : Entries) {
++    componentTys.push_back(entry.Type);
++  }
++  return getSwiftABIInfo(CGM).shouldReturnTypedErrorIndirectly(componentTys);
++}
++
+ bool swiftcall::shouldPassIndirectly(CodeGenModule &CGM,
+                                      ArrayRef<llvm::Type*> componentTys,
+                                      bool asReturnValue) {
+@@ -693,7 +767,7 @@ bool swiftcall::isLegalVectorType(CodeGenModule &CGM, CharUnits vectorSize,
+ 
+ bool swiftcall::isLegalVectorType(CodeGenModule &CGM, CharUnits vectorSize,
+                                   llvm::Type *eltTy, unsigned numElts) {
+-  assert(numElts > 1 && "illegal vector length");
++  assert(numElts > 0 && "illegal vector length");
+   return getSwiftABIInfo(CGM).isLegalVectorType(vectorSize, eltTy, numElts);
+ }
+ 
+@@ -721,11 +795,14 @@ void swiftcall::legalizeVectorType(CodeGenModule &CGM, CharUnits origVectorSize,
+     return;
+   }
+ 
+-  // Try to split the vector into legal subvectors.
+   auto numElts = cast<llvm::FixedVectorType>(origVectorTy)->getNumElements();
+   auto eltTy = origVectorTy->getElementType();
+-  assert(numElts != 1);
++  if (numElts == 1) {
++    components.push_back(eltTy);
++    return;
++  }
+ 
++  // Try to split the vector into legal subvectors.
+   // The largest size that we're still considering making subvectors of.
+   // Always a power of 2.
+   unsigned logCandidateNumElts = llvm::Log2_32(numElts);
+diff --git a/clang/lib/CodeGen/Targets/WebAssembly.cpp b/clang/lib/CodeGen/Targets/WebAssembly.cpp
+index 71454982c..8f6f58bfb 100644
+--- a/clang/lib/CodeGen/Targets/WebAssembly.cpp
++++ b/clang/lib/CodeGen/Targets/WebAssembly.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include "ABIInfoImpl.h"
+ #include "TargetInfo.h"
++#include "clang/Basic/DiagnosticFrontend.h"
+ 
+ using namespace clang;
+ using namespace clang::CodeGen;
+@@ -57,29 +58,67 @@ public:
+   void setTargetAttributes(const Decl *D, llvm::GlobalValue *GV,
+                            CodeGen::CodeGenModule &CGM) const override {
+     TargetCodeGenInfo::setTargetAttributes(D, GV, CGM);
+-    if (const auto *FD = dyn_cast_or_null<FunctionDecl>(D)) {
+-      if (const auto *Attr = FD->getAttr<WebAssemblyImportModuleAttr>()) {
+-        llvm::Function *Fn = cast<llvm::Function>(GV);
+-        llvm::AttrBuilder B(GV->getContext());
+-        B.addAttribute("wasm-import-module", Attr->getImportModule());
+-        Fn->addFnAttrs(B);
++    if (const auto *VD = dyn_cast_or_null<VarDecl>(D)) {
++      auto *Global = cast<llvm::GlobalVariable>(GV);
++      const auto *ModuleAttr = VD->getAttr<WebAssemblyImportModuleAttr>();
++      const auto *NameAttr = VD->getAttr<WebAssemblyImportNameAttr>();
++      if (ModuleAttr || NameAttr) {
++        if (VD->isThisDeclarationADefinition() != VarDecl::DeclarationOnly) {
++          bool IsExplicit = (ModuleAttr && !ModuleAttr->isInherited()) ||
++                            (NameAttr && !NameAttr->isInherited());
++          if (IsExplicit) {
++            auto AttrLoc = ModuleAttr ? ModuleAttr->getLocation()
++                                      : NameAttr->getLocation();
++            CGM.getDiags().Report(AttrLoc, diag::err_fe_backend_unsupported)
++                << "import attribute cannot be applied to a definition";
++          }
++          return;
++        }
++        if (Global->getAddressSpace() == 0) {
++          auto AttrLoc =
++              ModuleAttr ? ModuleAttr->getLocation() : NameAttr->getLocation();
++          CGM.getDiags().Report(AttrLoc, diag::err_fe_backend_unsupported)
++              << "import attribute cannot be applied to a non-wasm-variable "
++                 "global";
++          return;
++        }
++        if (ModuleAttr)
++          Global->addAttribute("wasm-import-module",
++                               ModuleAttr->getImportModule());
++        if (NameAttr)
++          Global->addAttribute("wasm-import-name", NameAttr->getImportName());
+       }
+-      if (const auto *Attr = FD->getAttr<WebAssemblyImportNameAttr>()) {
+-        llvm::Function *Fn = cast<llvm::Function>(GV);
+-        llvm::AttrBuilder B(GV->getContext());
+-        B.addAttribute("wasm-import-name", Attr->getImportName());
+-        Fn->addFnAttrs(B);
++      if (const auto *Attr = VD->getAttr<WebAssemblyExportNameAttr>()) {
++        Global->addAttribute("wasm-export-name", Attr->getExportName());
++      }
++    } else if (const auto *FD = dyn_cast_or_null<FunctionDecl>(D)) {
++      auto *Fn = cast<llvm::Function>(GV);
++      const auto *ModuleAttr = FD->getAttr<WebAssemblyImportModuleAttr>();
++      const auto *NameAttr = FD->getAttr<WebAssemblyImportNameAttr>();
++      if (ModuleAttr || NameAttr) {
++        if (FD->isThisDeclarationADefinition()) {
++          bool IsExplicit = (ModuleAttr && !ModuleAttr->isInherited()) ||
++                            (NameAttr && !NameAttr->isInherited());
++          if (IsExplicit) {
++            auto AttrLoc = ModuleAttr ? ModuleAttr->getLocation()
++                                      : NameAttr->getLocation();
++            CGM.getDiags().Report(AttrLoc, diag::err_fe_backend_unsupported)
++                << "import attribute cannot be applied to a definition";
++            auto *NonConstFD = const_cast<FunctionDecl *>(FD);
++            NonConstFD->dropAttr<WebAssemblyImportModuleAttr>();
++            NonConstFD->dropAttr<WebAssemblyImportNameAttr>();
++          }
++          return;
++        }
++        if (ModuleAttr)
++          Fn->addFnAttr("wasm-import-module", ModuleAttr->getImportModule());
++        if (NameAttr)
++          Fn->addFnAttr("wasm-import-name", NameAttr->getImportName());
+       }
+       if (const auto *Attr = FD->getAttr<WebAssemblyExportNameAttr>()) {
+-        llvm::Function *Fn = cast<llvm::Function>(GV);
+-        llvm::AttrBuilder B(GV->getContext());
+-        B.addAttribute("wasm-export-name", Attr->getExportName());
+-        Fn->addFnAttrs(B);
++        Fn->addFnAttr("wasm-export-name", Attr->getExportName());
+       }
+-    }
+ 
+-    if (auto *FD = dyn_cast_or_null<FunctionDecl>(D)) {
+-      llvm::Function *Fn = cast<llvm::Function>(GV);
+       if (!FD->doesThisDeclarationHaveABody() && !FD->hasPrototype())
+         Fn->addFnAttr("no-prototype");
+     }
+diff --git a/clang/lib/DependencyScanning/DependencyGraph.cpp b/clang/lib/DependencyScanning/DependencyGraph.cpp
+index d66f03422..0de5d76f0 100644
+--- a/clang/lib/DependencyScanning/DependencyGraph.cpp
++++ b/clang/lib/DependencyScanning/DependencyGraph.cpp
+@@ -24,6 +24,12 @@ void ModuleDeps::forEachFileDep(llvm::function_ref<void(StringRef)> Cb) const {
+   }
+ }
+ 
++CowCompilerInvocation ModuleDeps::getUnderlyingCompilerInvocation() const {
++  assert(std::holds_alternative<CowCompilerInvocation>(BuildInfo) &&
++         "ModuleDeps doesn't hold compiler invocation");
++  return *std::get_if<CowCompilerInvocation>(&BuildInfo);
++}
++
+ const std::vector<std::string> &ModuleDeps::getBuildArguments() const {
+   // FIXME: this operation is not thread safe and is expected to be called
+   // on a single thread. Otherwise, it should be protected with a lock.
+diff --git a/clang/lib/DependencyScanning/ModuleDepCollector.cpp b/clang/lib/DependencyScanning/ModuleDepCollector.cpp
+index c7b7fcc87..85bdaadf3 100644
+--- a/clang/lib/DependencyScanning/ModuleDepCollector.cpp
++++ b/clang/lib/DependencyScanning/ModuleDepCollector.cpp
+@@ -722,6 +722,7 @@ ModuleDepCollector::handleTopLevelModule(serialization::ModuleFile *MF) {
+ 
+   MD.ID.ModuleName = MF->ModuleName;
+   MD.IsSystem = M->IsSystem;
++  MD.ModuleMapIsPrivate = M->ModuleMapIsPrivate;
+ 
+   // Start off with the assumption that this module is shareable when there
+   // are stable directories. As more dependencies are discovered, check if those
+diff --git a/clang/lib/Index/IndexSymbol.cpp b/clang/lib/Index/IndexSymbol.cpp
+index 9b7fee421..76edfed88 100644
+--- a/clang/lib/Index/IndexSymbol.cpp
++++ b/clang/lib/Index/IndexSymbol.cpp
+@@ -566,6 +566,7 @@ StringRef index::getSymbolKindString(SymbolKind K) {
+   case SymbolKind::NonTypeTemplateParm: return "non-type-template-param";
+   case SymbolKind::Concept:
+     return "concept";
++  case SymbolKind::CommentTag: return "comment-tag";
+   }
+   llvm_unreachable("invalid symbol kind");
+ }
+@@ -587,6 +588,25 @@ StringRef index::getSymbolSubKindString(SymbolSubKind K) {
+     return "using-class";
+   case SymbolSubKind::UsingStruct:
+     return "using-struct";
++  case SymbolSubKind::SwiftAccessorWillSet: return "acc-willset";
++  case SymbolSubKind::SwiftAccessorDidSet: return "acc-didset";
++  case SymbolSubKind::SwiftAccessorAddressor: return "acc-addr";
++  case SymbolSubKind::SwiftAccessorMutableAddressor: return "acc-mutaddr";
++  case SymbolSubKind::SwiftAccessorRead: return "acc-read";
++  case SymbolSubKind::SwiftAccessorModify: return "acc-modify";
++  case SymbolSubKind::SwiftAccessorInit: return "acc-init";
++  case SymbolSubKind::SwiftAccessorBorrow: return "acc-borrow";
++  case SymbolSubKind::SwiftAccessorMutate: return "acc-mutate";
++  case SymbolSubKind::SwiftExtensionOfStruct: return "ext-struct";
++  case SymbolSubKind::SwiftExtensionOfClass: return "ext-class";
++  case SymbolSubKind::SwiftExtensionOfEnum: return "ext-enum";
++  case SymbolSubKind::SwiftExtensionOfProtocol: return "ext-protocol";
++  case SymbolSubKind::SwiftPrefixOperator: return "prefix-operator";
++  case SymbolSubKind::SwiftPostfixOperator: return "postfix-operator";
++  case SymbolSubKind::SwiftInfixOperator: return "infix-operator";
++  case SymbolSubKind::SwiftSubscript: return "subscript";
++  case SymbolSubKind::SwiftAssociatedType: return "associated-type";
++  case SymbolSubKind::SwiftGenericTypeParam: return "generic-type-param";
+   }
+   llvm_unreachable("invalid symbol subkind");
+ }
+@@ -601,6 +621,21 @@ StringRef index::getSymbolLanguageString(SymbolLanguage K) {
+   llvm_unreachable("invalid symbol language kind");
+ }
+ 
++std::optional<SymbolProperty>
++index::getSwiftAccessLevelFromSymbolPropertySet(SymbolPropertySet Props) {
++  uint32_t AccessLevelBits =
++      (uint32_t)SymbolProperty::SwiftAccessControlLessThanFilePrivate |
++      (uint32_t)SymbolProperty::SwiftAccessControlFilePrivate |
++      (uint32_t)SymbolProperty::SwiftAccessControlInternal |
++      (uint32_t)SymbolProperty::SwiftAccessControlPackage |
++      (uint32_t)SymbolProperty::SwiftAccessControlSPI |
++      (uint32_t)SymbolProperty::SwiftAccessControlPublic;
++  if (uint32_t AccessLevel = Props & AccessLevelBits) {
++    return (SymbolProperty)AccessLevel;
++  }
++  return std::nullopt;
++}
++
+ void index::applyForEachSymbolProperty(SymbolPropertySet Props,
+                                   llvm::function_ref<void(SymbolProperty)> Fn) {
+ #define APPLY_FOR_PROPERTY(K)                                                  \
+@@ -616,8 +651,14 @@ void index::applyForEachSymbolProperty(SymbolPropertySet Props,
+   APPLY_FOR_PROPERTY(GKInspectable);
+   APPLY_FOR_PROPERTY(Local);
+   APPLY_FOR_PROPERTY(ProtocolInterface);
++  APPLY_FOR_PROPERTY(SwiftAsync);
+ 
+ #undef APPLY_FOR_PROPERTY
++
++  /// Access levels are bit-packed, so we need to handle them explicitly.
++  if (auto AccessLevel = getSwiftAccessLevelFromSymbolPropertySet(Props)) {
++    Fn(*AccessLevel);
++  }
+ }
+ 
+ void index::printSymbolProperties(SymbolPropertySet Props, raw_ostream &OS) {
+@@ -637,6 +678,19 @@ void index::printSymbolProperties(SymbolPropertySet Props, raw_ostream &OS) {
+     case SymbolProperty::GKInspectable: OS << "GKI"; break;
+     case SymbolProperty::Local: OS << "local"; break;
+     case SymbolProperty::ProtocolInterface: OS << "protocol"; break;
++    case SymbolProperty::SwiftAsync: OS << "swift_async"; break;
++    case SymbolProperty::SwiftAccessControlLessThanFilePrivate:
++      OS << "less_than_private";
++      break;
++    case SymbolProperty::SwiftAccessControlFilePrivate: OS << "fileprivate"; break;
++    case SymbolProperty::SwiftAccessControlInternal: OS << "internal"; break;
++    case SymbolProperty::SwiftAccessControlPackage: OS << "package"; break;
++    case SymbolProperty::SwiftAccessControlSPI:
++      OS << "SPI";
++      break;
++    case SymbolProperty::SwiftAccessControlPublic:
++      OS << "public";
++      break;
+     }
+   });
+ }
+diff --git a/clang/lib/Sema/SemaDecl.cpp b/clang/lib/Sema/SemaDecl.cpp
+index 6a25a799a..28a2c3372 100644
+--- a/clang/lib/Sema/SemaDecl.cpp
++++ b/clang/lib/Sema/SemaDecl.cpp
+@@ -2988,6 +2988,8 @@ static bool mergeDeclAttribute(Sema &S, NamedDecl *D,
+     NewAttr = S.Wasm().mergeImportModuleAttr(D, *IMA);
+   else if (const auto *INA = dyn_cast<WebAssemblyImportNameAttr>(Attr))
+     NewAttr = S.Wasm().mergeImportNameAttr(D, *INA);
++  else if (const auto *ENA = dyn_cast<WebAssemblyExportNameAttr>(Attr))
++    NewAttr = S.Wasm().mergeExportNameAttr(D, *ENA);
+   else if (const auto *TCBA = dyn_cast<EnforceTCBAttr>(Attr))
+     NewAttr = S.mergeEnforceTCBAttr(D, *TCBA);
+   else if (const auto *TCBLA = dyn_cast<EnforceTCBLeafAttr>(Attr))
+@@ -15434,14 +15436,16 @@ void Sema::FinalizeDeclaration(Decl *ThisDecl) {
+   }
+ 
+   if (UsedAttr *Attr = VD->getAttr<UsedAttr>()) {
+-    if (!Attr->isInherited() && !VD->isThisDeclarationADefinition()) {
++    if (!Attr->isInherited() && !Attr->isImplicit() &&
++        !VD->isThisDeclarationADefinition()) {
+       Diag(Attr->getLocation(), diag::warn_attribute_ignored_on_non_definition)
+           << Attr;
+       VD->dropAttr<UsedAttr>();
+     }
+   }
+   if (RetainAttr *Attr = VD->getAttr<RetainAttr>()) {
+-    if (!Attr->isInherited() && !VD->isThisDeclarationADefinition()) {
++    if (!Attr->isInherited() && !Attr->isImplicit() &&
++        !VD->isThisDeclarationADefinition()) {
+       Diag(Attr->getLocation(), diag::warn_attribute_ignored_on_non_definition)
+           << Attr;
+       VD->dropAttr<RetainAttr>();
+diff --git a/clang/lib/Sema/SemaWasm.cpp b/clang/lib/Sema/SemaWasm.cpp
+index 083460eb6..cfc0a08a5 100644
+--- a/clang/lib/Sema/SemaWasm.cpp
++++ b/clang/lib/Sema/SemaWasm.cpp
+@@ -318,19 +318,32 @@ bool SemaWasm::CheckWebAssemblyBuiltinFunctionCall(const TargetInfo &TI,
+ WebAssemblyImportModuleAttr *
+ SemaWasm::mergeImportModuleAttr(Decl *D,
+                                 const WebAssemblyImportModuleAttr &AL) {
+-  auto *FD = cast<FunctionDecl>(D);
+-
+-  if (const auto *ExistingAttr = FD->getAttr<WebAssemblyImportModuleAttr>()) {
+-    if (ExistingAttr->getImportModule() == AL.getImportModule())
++  if (auto *FD = dyn_cast<FunctionDecl>(D)) {
++    if (const auto *ExistingAttr = FD->getAttr<WebAssemblyImportModuleAttr>()) {
++      if (ExistingAttr->getImportModule() == AL.getImportModule())
++        return nullptr;
++      Diag(ExistingAttr->getLocation(), diag::warn_mismatched_import)
++          << 0 << ExistingAttr->getImportModule() << AL.getImportModule();
++      Diag(AL.getLoc(), diag::note_previous_attribute);
+       return nullptr;
+-    Diag(ExistingAttr->getLocation(), diag::warn_mismatched_import)
+-        << 0 << ExistingAttr->getImportModule() << AL.getImportModule();
+-    Diag(AL.getLoc(), diag::note_previous_attribute);
+-    return nullptr;
+-  }
+-  if (FD->hasBody()) {
+-    Diag(AL.getLoc(), diag::warn_import_on_definition) << 0;
+-    return nullptr;
++    }
++    if (FD->hasBody()) {
++      Diag(AL.getLoc(), diag::warn_import_on_definition) << 0 << 0;
++      return nullptr;
++    }
++  } else if (auto *VD = dyn_cast<VarDecl>(D)) {
++    if (const auto *ExistingAttr = VD->getAttr<WebAssemblyImportModuleAttr>()) {
++      if (ExistingAttr->getImportModule() == AL.getImportModule())
++        return nullptr;
++      Diag(ExistingAttr->getLocation(), diag::warn_mismatched_import)
++          << 0 << ExistingAttr->getImportModule() << AL.getImportModule();
++      Diag(AL.getLoc(), diag::note_previous_attribute);
++      return nullptr;
++    }
++    if (VD->isThisDeclarationADefinition() != VarDecl::DeclarationOnly) {
++      Diag(AL.getLoc(), diag::warn_import_on_definition) << 0 << 1;
++      return nullptr;
++    }
+   }
+   return ::new (getASTContext())
+       WebAssemblyImportModuleAttr(getASTContext(), AL, AL.getImportModule());
+@@ -338,70 +351,102 @@ SemaWasm::mergeImportModuleAttr(Decl *D,
+ 
+ WebAssemblyImportNameAttr *
+ SemaWasm::mergeImportNameAttr(Decl *D, const WebAssemblyImportNameAttr &AL) {
+-  auto *FD = cast<FunctionDecl>(D);
++  if (auto *FD = dyn_cast<FunctionDecl>(D)) {
++    if (const auto *ExistingAttr = FD->getAttr<WebAssemblyImportNameAttr>()) {
++      if (ExistingAttr->getImportName() == AL.getImportName())
++        return nullptr;
++      Diag(ExistingAttr->getLocation(), diag::warn_mismatched_import)
++          << 1 << ExistingAttr->getImportName() << AL.getImportName();
++      Diag(AL.getLoc(), diag::note_previous_attribute);
++      return nullptr;
++    }
++    if (FD->hasBody()) {
++      Diag(AL.getLoc(), diag::warn_import_on_definition) << 1 << 0;
++      return nullptr;
++    }
++  } else if (auto *VD = dyn_cast<VarDecl>(D)) {
++    if (const auto *ExistingAttr = VD->getAttr<WebAssemblyImportNameAttr>()) {
++      if (ExistingAttr->getImportName() == AL.getImportName())
++        return nullptr;
++      Diag(ExistingAttr->getLocation(), diag::warn_mismatched_import)
++          << 1 << ExistingAttr->getImportName() << AL.getImportName();
++      Diag(AL.getLoc(), diag::note_previous_attribute);
++      return nullptr;
++    }
++    if (VD->isThisDeclarationADefinition() != VarDecl::DeclarationOnly) {
++      Diag(AL.getLoc(), diag::warn_import_on_definition) << 1 << 1;
++      return nullptr;
++    }
++  }
++  return ::new (getASTContext())
++      WebAssemblyImportNameAttr(getASTContext(), AL, AL.getImportName());
++}
+ 
+-  if (const auto *ExistingAttr = FD->getAttr<WebAssemblyImportNameAttr>()) {
+-    if (ExistingAttr->getImportName() == AL.getImportName())
++WebAssemblyExportNameAttr *
++SemaWasm::mergeExportNameAttr(Decl *D, const WebAssemblyExportNameAttr &AL) {
++  if (const auto *ExistingAttr = D->getAttr<WebAssemblyExportNameAttr>()) {
++    if (ExistingAttr->getExportName() == AL.getExportName())
+       return nullptr;
+     Diag(ExistingAttr->getLocation(), diag::warn_mismatched_import)
+-        << 1 << ExistingAttr->getImportName() << AL.getImportName();
++        << 2 << ExistingAttr->getExportName() << AL.getExportName();
+     Diag(AL.getLoc(), diag::note_previous_attribute);
+     return nullptr;
+   }
+-  if (FD->hasBody()) {
+-    Diag(AL.getLoc(), diag::warn_import_on_definition) << 1;
+-    return nullptr;
+-  }
+   return ::new (getASTContext())
+-      WebAssemblyImportNameAttr(getASTContext(), AL, AL.getImportName());
++      WebAssemblyExportNameAttr(getASTContext(), AL, AL.getExportName());
+ }
+ 
+ void SemaWasm::handleWebAssemblyImportModuleAttr(Decl *D,
+                                                  const ParsedAttr &AL) {
+-  auto *FD = cast<FunctionDecl>(D);
+-
+   StringRef Str;
+   SourceLocation ArgLoc;
+   if (!SemaRef.checkStringLiteralArgumentAttr(AL, 0, Str, &ArgLoc))
+     return;
+-  if (FD->hasBody()) {
+-    Diag(AL.getLoc(), diag::warn_import_on_definition) << 0;
+-    return;
+-  }
+ 
+-  FD->addAttr(::new (getASTContext())
+-                  WebAssemblyImportModuleAttr(getASTContext(), AL, Str));
++  if (auto *FD = dyn_cast<FunctionDecl>(D)) {
++    if (FD->hasBody()) {
++      Diag(AL.getLoc(), diag::warn_import_on_definition) << 0 << 0;
++      return;
++    }
++    FD->addAttr(::new (getASTContext())
++                    WebAssemblyImportModuleAttr(getASTContext(), AL, Str));
++  } else {
++    auto *VD = cast<VarDecl>(D);
++    if (VD->isThisDeclarationADefinition() != VarDecl::DeclarationOnly) {
++      Diag(AL.getLoc(), diag::warn_import_on_definition) << 0 << 1;
++      return;
++    }
++    VD->addAttr(::new (getASTContext())
++                    WebAssemblyImportModuleAttr(getASTContext(), AL, Str));
++  }
+ }
+ 
+ void SemaWasm::handleWebAssemblyImportNameAttr(Decl *D, const ParsedAttr &AL) {
+-  auto *FD = cast<FunctionDecl>(D);
+-
+   StringRef Str;
+   SourceLocation ArgLoc;
+   if (!SemaRef.checkStringLiteralArgumentAttr(AL, 0, Str, &ArgLoc))
+     return;
+-  if (FD->hasBody()) {
+-    Diag(AL.getLoc(), diag::warn_import_on_definition) << 1;
+-    return;
+-  }
+ 
+-  FD->addAttr(::new (getASTContext())
+-                  WebAssemblyImportNameAttr(getASTContext(), AL, Str));
++  if (auto *FD = dyn_cast<FunctionDecl>(D)) {
++    if (FD->hasBody()) {
++      Diag(AL.getLoc(), diag::warn_import_on_definition) << 1 << 0;
++      return;
++    }
++    FD->addAttr(::new (getASTContext())
++                    WebAssemblyImportNameAttr(getASTContext(), AL, Str));
++  } else {
++    auto *VD = cast<VarDecl>(D);
++    if (VD->isThisDeclarationADefinition() != VarDecl::DeclarationOnly) {
++      Diag(AL.getLoc(), diag::warn_import_on_definition) << 1 << 1;
++      return;
++    }
++    VD->addAttr(::new (getASTContext())
++                    WebAssemblyImportNameAttr(getASTContext(), AL, Str));
++  }
+ }
+ 
+ void SemaWasm::handleWebAssemblyExportNameAttr(Decl *D, const ParsedAttr &AL) {
+   ASTContext &Context = getASTContext();
+-  if (!isFuncOrMethodForAttrSubject(D)) {
+-    Diag(D->getLocation(), diag::warn_attribute_wrong_decl_type)
+-        << AL << AL.isRegularKeywordAttribute() << ExpectedFunction;
+-    return;
+-  }
+-
+-  auto *FD = cast<FunctionDecl>(D);
+-  if (FD->isThisDeclarationADefinition()) {
+-    Diag(D->getLocation(), diag::err_alias_is_definition) << FD << 0;
+-    return;
+-  }
+ 
+   StringRef Str;
+   SourceLocation ArgLoc;
+diff --git a/llvm/include/llvm/ADT/FoldingSet.h b/llvm/include/llvm/ADT/FoldingSet.h
+index cde22fe35..039021473 100644
+--- a/llvm/include/llvm/ADT/FoldingSet.h
++++ b/llvm/include/llvm/ADT/FoldingSet.h
+@@ -402,6 +402,18 @@ protected:
+ 
+ // Convenience type to hide the implementation of the folding set.
+ using FoldingSetNode = FoldingSetBase::Node;
++/// LLVM 24's insertion token, for the Swift compiler: a failed lookup() fills it in, the matching insert() consumes
++/// it. Here it carries FindNodeOrInsertPos's insert position.
++class FoldingSetInsertToken {
++  void *InsertPos = nullptr;
++  template <class, class> friend class FoldingSetImpl;
++  template <class, class> friend class FoldingSetVector;
++
++public:
++  FoldingSetInsertToken() = default;
++  explicit operator bool() const { return InsertPos != nullptr; }
++};
++
+ template<class T> class FoldingSetIterator;
+ template<class T> class FoldingSetBucketIterator;
+ 
+@@ -509,6 +521,13 @@ public:
+ 
+   /// Insert the specified node into the folding set, knowing that it is not
+   /// already in the folding set.
++  /// LLVM 24's names for FindNodeOrInsertPos and InsertNode.
++  T *lookup(const FoldingSetNodeID &ID, FoldingSetInsertToken &Token) {
++    return FindNodeOrInsertPos(ID, Token.InsertPos);
++  }
++  void insert(T *N, FoldingSetInsertToken Token) { InsertNode(N, Token.InsertPos); }
++  void insert(T *N) { InsertNode(N); }
++
+   void InsertNode(T *N) {
+     T *Inserted = GetOrInsertNode(N);
+     (void)Inserted;
+@@ -678,6 +697,13 @@ public:
+     Vector.push_back(N);
+   }
+ 
++  /// LLVM 24's names for FindNodeOrInsertPos and InsertNode.
++  T *lookup(const FoldingSetNodeID &ID, FoldingSetInsertToken &Token) {
++    return FindNodeOrInsertPos(ID, Token.InsertPos);
++  }
++  void insert(T *N, FoldingSetInsertToken Token) { InsertNode(N, Token.InsertPos); }
++  void insert(T *N) { InsertNode(N); }
++
+   /// Insert the specified node into the folding set, knowing that
+   /// it is not already in the folding set.
+   void InsertNode(T *N) {
+diff --git a/llvm/include/llvm/IR/Intrinsics.td b/llvm/include/llvm/IR/Intrinsics.td
+index 37c9c7834..63abb264e 100644
+--- a/llvm/include/llvm/IR/Intrinsics.td
++++ b/llvm/include/llvm/IR/Intrinsics.td
+@@ -1953,13 +1953,15 @@ def int_coro_id : DefaultAttrsIntrinsic<[llvm_token_ty],
+     [llvm_i32_ty, llvm_ptr_ty, llvm_ptr_ty, llvm_ptr_ty],
+     [IntrArgMemOnly, IntrReadMem, ReadNone<ArgIndex<1>>, ReadOnly<ArgIndex<2>>,
+      NoCapture<ArgIndex<2>>]>;
++// A trailing i64, if given, is a malloc type id the allocator takes after the
++// size (as in Swift's LLVM).
+ def int_coro_id_retcon : Intrinsic<[llvm_token_ty],
+     [llvm_i32_ty, llvm_i32_ty, llvm_ptr_ty,
+-     llvm_ptr_ty, llvm_ptr_ty, llvm_ptr_ty],
++     llvm_ptr_ty, llvm_ptr_ty, llvm_ptr_ty, llvm_vararg_ty],
+     []>;
+ def int_coro_id_retcon_once : Intrinsic<[llvm_token_ty],
+     [llvm_i32_ty, llvm_i32_ty, llvm_ptr_ty,
+-     llvm_ptr_ty, llvm_ptr_ty, llvm_ptr_ty],
++     llvm_ptr_ty, llvm_ptr_ty, llvm_ptr_ty, llvm_vararg_ty],
+     []>;
+ def int_coro_alloc : Intrinsic<[llvm_i1_ty], [llvm_token_ty], []>;
+ def int_coro_id_async : Intrinsic<[llvm_token_ty],
+diff --git a/llvm/include/llvm/Passes/PassBuilder.h b/llvm/include/llvm/Passes/PassBuilder.h
+index 0221cda0c..d845e42e6 100644
+--- a/llvm/include/llvm/Passes/PassBuilder.h
++++ b/llvm/include/llvm/Passes/PassBuilder.h
+@@ -631,6 +631,10 @@ public:
+       const std::function<bool(ModulePassManager &, ArrayRef<PipelineElement>)>
+           &C);
+ 
++  /// Enable or disable the hot/cold splitting optimization. By default, it is
++  /// disabled (unless -hot-cold-split is given). (For Swift.)
++  LLVM_ABI void setEnableHotColdSplitting(bool Enabled);
++
+   /// Add PGOInstrumenation passes for O0 only.
+   LLVM_ABI void addPGOInstrPassesForO0(ModulePassManager &MPM,
+                                        bool RunProfileGen, bool IsCS,
+@@ -739,6 +743,8 @@ public:
+                                                        StringRef PassName);
+ 
+ private:
++  bool SplitColdCode = false;
++
+   // O1 pass pipeline
+   FunctionPassManager
+   buildO1FunctionSimplificationPipeline(OptimizationLevel Level,
+diff --git a/llvm/include/llvm/Support/Format.h b/llvm/include/llvm/Support/Format.h
+index 9f8bd7edd..be3a09fa5 100644
+--- a/llvm/include/llvm/Support/Format.h
++++ b/llvm/include/llvm/Support/Format.h
+@@ -76,8 +76,11 @@ public:
+ 
+ template <typename... Ts>
+ raw_ostream &operator<<(raw_ostream &OS, format_object<Ts...> Fmt) {
+-  OS <<
+-      [&Fmt](char *Buf, size_t Size) -> int { return Fmt.snprint(Buf, Size); };
++  // Name the type: in Objective-C++ a lambda also converts to a block, and so
++  // to `const void *`, which makes a bare lambda ambiguous (Swift imports
++  // these headers that way).
++  OS << function_ref<int(char *, size_t)>(
++      [&Fmt](char *Buf, size_t Size) -> int { return Fmt.snprint(Buf, Size); });
+   return OS;
+ }
+ 
+diff --git a/llvm/include/llvm/Support/GenericLoopInfo.h b/llvm/include/llvm/Support/GenericLoopInfo.h
+index 77f9cd731..649353c0a 100644
+--- a/llvm/include/llvm/Support/GenericLoopInfo.h
++++ b/llvm/include/llvm/Support/GenericLoopInfo.h
+@@ -703,6 +703,19 @@ public:
+            "Loops already embedded into a subloop!");
+   }
+ 
++  /// Replace a loop among its siblings (a parent loop's child list or the
++  /// top-level list) with a new loop. (From LLVM 24, for the Swift compiler.)
++  void replaceLoop(LoopT *Old, LoopT *New) {
++    assert(!New->ParentLoop && "New loop already has a parent!");
++    LoopT *Parent = Old->ParentLoop;
++    auto &Siblings = Parent ? Parent->SubLoops : TopLevelLoops;
++    auto I = find(Siblings, Old);
++    assert(I != Siblings.end() && "Old loop is not among its siblings!");
++    *I = New;
++    Old->ParentLoop = nullptr;
++    New->ParentLoop = Parent;
++  }
++
+   /// This adds the specified loop to the collection of top-level loops.
+   void addTopLevelLoop(LoopT *New) {
+     assert(New->isOutermost() && "Loop already in subloop!");
+diff --git a/llvm/include/llvm/Support/VirtualFileSystem.h b/llvm/include/llvm/Support/VirtualFileSystem.h
+index d22c53422..1b220903a 100644
+--- a/llvm/include/llvm/Support/VirtualFileSystem.h
++++ b/llvm/include/llvm/Support/VirtualFileSystem.h
+@@ -111,8 +111,10 @@ public:
+ };
+ 
+ /// Represents an open file.
+-class LLVM_ABI File {
++class LLVM_ABI File : public RTTIExtends<File, RTTIRoot> {
+ public:
++  static const char ID; // For Swift's CAS-backed files.
++
+   /// Destroy the file after closing it (if open).
+   /// Sub-classes should generally call close() inside their destructors.  We
+   /// cannot do that from the base class, since close is virtual.
+diff --git a/llvm/include/llvm/Transforms/Coroutines/CoroInstr.h b/llvm/include/llvm/Transforms/Coroutines/CoroInstr.h
+index 71632a46d..208f9277f 100644
+--- a/llvm/include/llvm/Transforms/Coroutines/CoroInstr.h
++++ b/llvm/include/llvm/Transforms/Coroutines/CoroInstr.h
+@@ -236,7 +236,7 @@ public:
+ /// This represents either the llvm.coro.id.retcon or
+ /// llvm.coro.id.retcon.once instruction.
+ class AnyCoroIdRetconInst : public AnyCoroIdInst {
+-  enum { SizeArg, AlignArg, StorageArg, PrototypeArg, AllocArg, DeallocArg };
++  enum { SizeArg, AlignArg, StorageArg, PrototypeArg, AllocArg, DeallocArg, TypeIdArg };
+ 
+ public:
+   LLVM_ABI void checkWellFormed() const;
+@@ -271,6 +271,19 @@ public:
+         getArgOperand(DeallocArg)->stripPointerCastsAndAliases());
+   }
+ 
++  /// Return the TypeId to be used for allocating typed memory
++  ConstantInt *getTypeId() const {
++    if (arg_size() <= TypeIdArg)
++      return nullptr;
++    assert(hasTypeId() && "Invalid number of arguments");
++    return cast<ConstantInt>(getArgOperand(TypeIdArg));
++  }
++
++  /// Return true if TypeId is present in the list of arguments, false otherwise
++  bool hasTypeId() const {
++    return arg_size() == TypeIdArg + 1;
++  }
++
+   // Methods to support type inquiry through isa, cast, and dyn_cast:
+   static bool classof(const IntrinsicInst *I) {
+     auto ID = I->getIntrinsicID();
+diff --git a/llvm/include/llvm/Transforms/Coroutines/CoroShape.h b/llvm/include/llvm/Transforms/Coroutines/CoroShape.h
+index 534e63f28..1823ce772 100644
+--- a/llvm/include/llvm/Transforms/Coroutines/CoroShape.h
++++ b/llvm/include/llvm/Transforms/Coroutines/CoroShape.h
+@@ -121,6 +121,8 @@ struct Shape {
+     Function *Dealloc;
+     BasicBlock *ReturnBlock;
+     bool IsFrameInlineInStorage;
++    /// The malloc type id the allocator takes after the size, if any.
++    ConstantInt *TypeId;
+   };
+ 
+   struct AsyncLoweringStorage {
+diff --git a/llvm/include/module.modulemap b/llvm/include/module.modulemap
+index 53e34285e..dfe04a836 100644
+--- a/llvm/include/module.modulemap
++++ b/llvm/include/module.modulemap
+@@ -357,6 +357,10 @@ module LLVM_Transforms {
+   // Requires DEBUG_TYPE to be defined by including file.
+   exclude header "llvm/Transforms/Utils/InstructionWorklist.h"
+ 
++  // Its pass state holds containers of types it only declares; a module build
++  // that instantiates them (Swift's C++ interop) fails. Include it textually.
++  exclude header "llvm/Transforms/Scalar/GVN.h"
++
+   textual header "llvm/Transforms/Vectorize/SandboxVectorizer/SandboxVectorizerIRValues.def"
+ }
+ 
+diff --git a/llvm/lib/MC/WasmObjectWriter.cpp b/llvm/lib/MC/WasmObjectWriter.cpp
+index 640b263fd..0eb1ad1c6 100644
+--- a/llvm/lib/MC/WasmObjectWriter.cpp
++++ b/llvm/lib/MC/WasmObjectWriter.cpp
+@@ -1674,6 +1674,14 @@ uint64_t WasmObjectWriter::writeOneObject(MCAssembler &Asm,
+           assert(!WasmIndices.contains(&WS));
+           WasmIndices[&WS] = Global.Index;
+           Globals.push_back(Global);
++
++          if (WS.hasExportName()) {
++            wasm::WasmExport Export;
++            Export.Name = WS.getExportName();
++            Export.Kind = wasm::WASM_EXTERNAL_GLOBAL;
++            Export.Index = Global.Index;
++            Exports.push_back(Export);
++          }
+         } else {
+           // An import; the index was assigned above
+           LLVM_DEBUG(dbgs() << "  -> global index: "
+diff --git a/llvm/lib/Passes/PassBuilder.cpp b/llvm/lib/Passes/PassBuilder.cpp
+index 48a510835..1f41373cd 100644
+--- a/llvm/lib/Passes/PassBuilder.cpp
++++ b/llvm/lib/Passes/PassBuilder.cpp
+@@ -2848,6 +2848,10 @@ Error PassBuilder::parseAAPipeline(AAManager &AA, StringRef PipelineText) {
+   return Error::success();
+ }
+ 
++void PassBuilder::setEnableHotColdSplitting(bool Enabled) {
++  SplitColdCode = Enabled;
++}
++
+ std::optional<RegAllocFilterFunc>
+ PassBuilder::parseRegAllocFilter(StringRef FilterName) {
+   if (FilterName == "all")
+diff --git a/llvm/lib/Passes/PassBuilderPipelines.cpp b/llvm/lib/Passes/PassBuilderPipelines.cpp
+index 5de45e566..f6f892381 100644
+--- a/llvm/lib/Passes/PassBuilderPipelines.cpp
++++ b/llvm/lib/Passes/PassBuilderPipelines.cpp
+@@ -1698,7 +1698,7 @@ PassBuilder::buildModuleOptimizationPipeline(OptimizationLevel Level,
+   // Split out cold code. Splitting is done late to avoid hiding context from
+   // other optimizations and inadvertently regressing performance. The tradeoff
+   // is that this has a higher code size cost than splitting early.
+-  if (EnableHotColdSplit && !isLTOPreLink(LTOPhase))
++  if ((EnableHotColdSplit || SplitColdCode) && !isLTOPreLink(LTOPhase))
+     MPM.addPass(HotColdSplittingPass());
+ 
+   // Search the code for similar regions of code. If enough similar regions can
+@@ -2345,7 +2345,7 @@ PassBuilder::buildLTODefaultPipeline(OptimizationLevel Level,
+   MPM.addPass(DropTypeTestsPass());
+ 
+   // Enable splitting late in the FullLTO post-link pipeline.
+-  if (EnableHotColdSplit)
++  if (EnableHotColdSplit || SplitColdCode)
+     MPM.addPass(HotColdSplittingPass());
+ 
+   // Add late LTO optimization passes.
+diff --git a/llvm/lib/Support/VirtualFileSystem.cpp b/llvm/lib/Support/VirtualFileSystem.cpp
+index 42e8bb4f9..bf7e4877c 100644
+--- a/llvm/lib/Support/VirtualFileSystem.cpp
++++ b/llvm/lib/Support/VirtualFileSystem.cpp
+@@ -2991,6 +2991,8 @@ recursive_directory_iterator::increment(std::error_code &EC) {
+   return *this;
+ }
+ 
++const char File::ID = 0;
++
+ const char FileSystem::ID = 0;
+ const char OverlayFileSystem::ID = 0;
+ const char ProxyFileSystem::ID = 0;
+diff --git a/llvm/lib/Target/WebAssembly/GISel/WebAssemblyCallLowering.cpp b/llvm/lib/Target/WebAssembly/GISel/WebAssemblyCallLowering.cpp
+index 848796601..34a249dbb 100644
+--- a/llvm/lib/Target/WebAssembly/GISel/WebAssemblyCallLowering.cpp
++++ b/llvm/lib/Target/WebAssembly/GISel/WebAssemblyCallLowering.cpp
+@@ -298,6 +298,10 @@ bool WebAssemblyCallLowering::lowerFormalArguments(
+ 
+     HasSwiftSelfArg |= Arg.hasSwiftSelfAttr();
+     HasSwiftErrorArg |= Arg.hasSwiftErrorAttr();
++    // TODO: Support SwiftAsync attributes instead of falling back to
++    // SelectionDAG.
++    if (Arg.hasAttribute(Attribute::SwiftAsync))
++      return false;
+     if (Arg.hasInAllocaAttr())
+       return false;
+     if (Arg.hasNestAttr())
+@@ -433,6 +437,13 @@ bool WebAssemblyCallLowering::lowerCall(MachineIRBuilder &MIRBuilder,
+   if (CallConv == CallingConv::Swift)
+     return false;
+ 
++  // TODO: Support SwiftAsync attributes instead of falling back to
++  // SelectionDAG.
++  if (Info.CB)
++    for (unsigned I = 0, E = Info.CB->arg_size(); I != E; ++I)
++      if (Info.CB->paramHasAttr(I, Attribute::SwiftAsync))
++        return false;
++
+   MachineInstrBuilder CallInst;
+ 
+   // TODO: indirect calls
+diff --git a/llvm/lib/Target/WebAssembly/WebAssemblyAsmPrinter.cpp b/llvm/lib/Target/WebAssembly/WebAssemblyAsmPrinter.cpp
+index 6142e1916..680ac31f4 100644
+--- a/llvm/lib/Target/WebAssembly/WebAssemblyAsmPrinter.cpp
++++ b/llvm/lib/Target/WebAssembly/WebAssemblyAsmPrinter.cpp
+@@ -187,7 +187,27 @@ void WebAssemblyAsmPrinter::emitGlobalVariable(const GlobalVariable *GV) {
+     return;
+   }
+ 
++  if (GV->hasAttribute("wasm-import-module") ||
++      GV->hasAttribute("wasm-import-name")) {
++    if (!GV->isDeclaration()) {
++      OutContext.reportError(SMLoc(), "definition of global '" + GV->getName() +
++                                          "' cannot have import attribute");
++      return;
++    }
++    if (!WebAssembly::isWasmVarAddressSpace(GV->getAddressSpace())) {
++      OutContext.reportError(SMLoc(),
++                             "imported global '" + GV->getName() +
++                                 "' must be in a wasm variable address space");
++      return;
++    }
++  }
+   if (!WebAssembly::isWasmVarAddressSpace(GV->getAddressSpace())) {
++    if (GV->hasAttribute("wasm-export-name")) {
++      auto *Sym = static_cast<MCSymbolWasm *>(getSymbol(GV));
++      StringRef Name = GV->getAttribute("wasm-export-name").getValueAsString();
++      Sym->setExportName(OutContext.allocateString(Name));
++      getTargetStreamer()->emitExportName(Sym, Name);
++    }
+     AsmPrinter::emitGlobalVariable(GV);
+     return;
+   }
+@@ -212,10 +232,30 @@ void WebAssemblyAsmPrinter::emitGlobalVariable(const GlobalVariable *GV) {
+ 
+   emitVisibility(Sym, GV->getVisibility(), !GV->isDeclaration());
+   emitSymbolType(Sym);
++  if (GV->isDeclaration()) {
++    if (GV->hasAttribute("wasm-import-module")) {
++      StringRef ImportModule =
++          GV->getAttribute("wasm-import-module").getValueAsString();
++      Sym->setImportModule(OutContext.allocateString(ImportModule));
++      getTargetStreamer()->emitImportModule(Sym, ImportModule);
++    }
++    if (GV->hasAttribute("wasm-import-name")) {
++      StringRef ImportName =
++          GV->getAttribute("wasm-import-name").getValueAsString();
++      Sym->setImportName(OutContext.allocateString(ImportName));
++      getTargetStreamer()->emitImportName(Sym, ImportName);
++    }
++  }
+   if (GV->hasInitializer()) {
+     assert(getSymbolPreferLocal(*GV) == Sym);
+     emitLinkage(GV, Sym);
+     OutStreamer->emitLabel(Sym);
++    if (GV->hasAttribute("wasm-export-name")) {
++      StringRef ExportName =
++          GV->getAttribute("wasm-export-name").getValueAsString();
++      Sym->setExportName(OutContext.allocateString(ExportName));
++      getTargetStreamer()->emitExportName(Sym, ExportName);
++    }
+     // TODO: Actually emit the initializer value.  Otherwise the global has the
+     // default value for its type (0, ref.null, etc).
+     OutStreamer->addBlankLine();
+diff --git a/llvm/lib/Target/WebAssembly/WebAssemblyExplicitLocals.cpp b/llvm/lib/Target/WebAssembly/WebAssemblyExplicitLocals.cpp
+index e05b23d25..5af26af53 100644
+--- a/llvm/lib/Target/WebAssembly/WebAssemblyExplicitLocals.cpp
++++ b/llvm/lib/Target/WebAssembly/WebAssemblyExplicitLocals.cpp
+@@ -243,6 +243,21 @@ bool WebAssemblyExplicitLocals::runOnMachineFunction(MachineFunction &MF) {
+   // Map non-stackified virtual registers to their local ids.
+   DenseMap<unsigned, unsigned> Reg2Local;
+ 
++  // Start assigning local numbers after the last parameter and after any
++  // already-assigned locals.
++  unsigned CurLocal = static_cast<unsigned>(MFI.getParams().size());
++  CurLocal += static_cast<unsigned>(MFI.getLocals().size());
++
++  // ABI contract: local 0 holds the frame's async context and only
++  // llvm.swift.async.context.addr writes it. The swiftasync argument is also
++  // in local 0, so it needs its own local if its register has other defs
++  // (e.g. after register coalescing) or if the function uses the intrinsic
++  // (e.g. await resume funclets).
++  Register SwiftAsyncReg = WebAssembly::getSwiftAsyncArgReg(MF);
++  bool CopySwiftAsyncArg =
++      SwiftAsyncReg && (!MRI.hasOneDef(SwiftAsyncReg) ||
++                        MFI.getSwiftAsyncContextFrameIdx().has_value());
++
+   // Handle ARGUMENTS first to ensure that they get the designated numbers.
+   for (MachineBasicBlock::iterator I = MF.begin()->begin(),
+                                    E = MF.begin()->end();
+@@ -253,6 +268,18 @@ bool WebAssemblyExplicitLocals::runOnMachineFunction(MachineFunction &MF) {
+     Register Reg = MI.getOperand(0).getReg();
+     assert(!MFI.isVRegStackified(Reg));
+     auto Local = static_cast<unsigned>(MI.getOperand(1).getImm());
++    if (Reg == SwiftAsyncReg && CopySwiftAsyncArg) {
++      const TargetRegisterClass *RC = MRI.getRegClass(Reg);
++      Register Tmp = MRI.createVirtualRegister(RC);
++      BuildMI(*MI.getParent(), MI, DebugLoc(), TII->get(getLocalGetOpcode(RC)),
++              Tmp)
++          .addImm(Local);
++      MFI.stackifyVReg(MRI, Tmp);
++      Local = CurLocal++;
++      BuildMI(*MI.getParent(), MI, DebugLoc(), TII->get(getLocalSetOpcode(RC)))
++          .addImm(Local)
++          .addReg(Tmp);
++    }
+     Reg2Local[Reg] = Local;
+     checkFrameBase(MFI, Local, Reg);
+ 
+@@ -263,11 +290,6 @@ bool WebAssemblyExplicitLocals::runOnMachineFunction(MachineFunction &MF) {
+     Changed = true;
+   }
+ 
+-  // Start assigning local numbers after the last parameter and after any
+-  // already-assigned locals.
+-  unsigned CurLocal = static_cast<unsigned>(MFI.getParams().size());
+-  CurLocal += static_cast<unsigned>(MFI.getLocals().size());
+-
+   // Precompute the set of registers that are unused, so that we can insert
+   // drops to their defs.
+   // And unstackify any stackified registers that don't have any uses, so that
+diff --git a/llvm/lib/Target/WebAssembly/WebAssemblyFastISel.cpp b/llvm/lib/Target/WebAssembly/WebAssemblyFastISel.cpp
+index 0b6082619..4227bd17d 100644
+--- a/llvm/lib/Target/WebAssembly/WebAssemblyFastISel.cpp
++++ b/llvm/lib/Target/WebAssembly/WebAssemblyFastISel.cpp
+@@ -716,7 +716,8 @@ bool WebAssemblyFastISel::fastLowerArguments() {
+   if (F->isVarArg())
+     return false;
+ 
+-  if (FuncInfo.Fn->getCallingConv() == CallingConv::Swift)
++  if (FuncInfo.Fn->getCallingConv() == CallingConv::Swift ||
++      FuncInfo.Fn->getCallingConv() == CallingConv::SwiftTail)
+     return false;
+ 
+   unsigned I = 0;
+@@ -725,6 +726,7 @@ bool WebAssemblyFastISel::fastLowerArguments() {
+     if (Attrs.hasParamAttr(I, Attribute::ByVal) ||
+         Attrs.hasParamAttr(I, Attribute::SwiftSelf) ||
+         Attrs.hasParamAttr(I, Attribute::SwiftError) ||
++        Attrs.hasParamAttr(I, Attribute::SwiftAsync) ||
+         Attrs.hasParamAttr(I, Attribute::InAlloca) ||
+         Attrs.hasParamAttr(I, Attribute::Nest))
+       return false;
+@@ -841,7 +843,8 @@ bool WebAssemblyFastISel::selectCall(const Instruction *I) {
+   if (Func && Func->isIntrinsic())
+     return false;
+ 
+-  if (Call->getCallingConv() == CallingConv::Swift)
++  if (Call->getCallingConv() == CallingConv::Swift ||
++      Call->getCallingConv() == CallingConv::SwiftTail)
+     return false;
+ 
+   bool IsDirect = Func != nullptr;
+@@ -912,10 +915,12 @@ bool WebAssemblyFastISel::selectCall(const Instruction *I) {
+     if (ArgTy == MVT::INVALID_SIMPLE_VALUE_TYPE)
+       return false;
+ 
++    // The attribute of the callee counts too, see computeSignatureVTs.
+     const AttributeList &Attrs = Call->getAttributes();
+     if (Attrs.hasParamAttr(I, Attribute::ByVal) ||
+         Attrs.hasParamAttr(I, Attribute::SwiftSelf) ||
+         Attrs.hasParamAttr(I, Attribute::SwiftError) ||
++        Call->paramHasAttr(I, Attribute::SwiftAsync) ||
+         Attrs.hasParamAttr(I, Attribute::InAlloca) ||
+         Attrs.hasParamAttr(I, Attribute::Nest))
+       return false;
+diff --git a/llvm/lib/Target/WebAssembly/WebAssemblyISelLowering.cpp b/llvm/lib/Target/WebAssembly/WebAssemblyISelLowering.cpp
+index bd716a90d..3e948f33a 100644
+--- a/llvm/lib/Target/WebAssembly/WebAssemblyISelLowering.cpp
++++ b/llvm/lib/Target/WebAssembly/WebAssemblyISelLowering.cpp
+@@ -1371,14 +1371,15 @@ WebAssemblyTargetLowering::LowerCall(CallLoweringInfo &CLI,
+ 
+   bool HasSwiftSelfArg = false;
+   bool HasSwiftErrorArg = false;
+-  bool HasSwiftAsyncArg = false;
++  std::optional<unsigned> SwiftAsyncIdx;
+   unsigned NumFixedArgs = 0;
+   for (unsigned I = 0; I < Outs.size(); ++I) {
+     const ISD::OutputArg &Out = Outs[I];
+     SDValue &OutVal = OutVals[I];
+     HasSwiftSelfArg |= Out.Flags.isSwiftSelf();
+     HasSwiftErrorArg |= Out.Flags.isSwiftError();
+-    HasSwiftAsyncArg |= Out.Flags.isSwiftAsync();
++    if (Out.Flags.isSwiftAsync())
++      SwiftAsyncIdx = I;
+     if (Out.Flags.isNest())
+       fail(DL, DAG, "WebAssembly hasn't implemented nest arguments");
+     if (Out.Flags.isInAlloca())
+@@ -1410,6 +1411,12 @@ WebAssemblyTargetLowering::LowerCall(CallLoweringInfo &CLI,
+   bool IsVarArg = CLI.IsVarArg;
+   auto PtrVT = getPointerTy(Layout);
+ 
++  // As in computeSignatureVTs, swiftasync comes first.
++  if (SwiftAsyncIdx) {
++    WebAssembly::moveToFront(Outs, *SwiftAsyncIdx);
++    WebAssembly::moveToFront(OutVals, *SwiftAsyncIdx);
++  }
++
+   // For swiftcc and swifttailcc, emit additional swiftself, swifterror, and
+   // (for swifttailcc) swiftasync arguments if there aren't. These additional
+   // arguments are also added for callee signature. They are necessary to match
+@@ -1434,14 +1441,14 @@ WebAssemblyTargetLowering::LowerCall(CallLoweringInfo &CLI,
+       SDValue ArgVal = DAG.getUNDEF(PtrVT);
+       CLI.OutVals.push_back(ArgVal);
+     }
+-    if (CallConv == CallingConv::SwiftTail && !HasSwiftAsyncArg) {
++    if (CallConv == CallingConv::SwiftTail && SwiftAsyncIdx == std::nullopt) {
+       NumFixedArgs++;
+       ISD::ArgFlagsTy Flags;
+       Flags.setSwiftAsync();
+       ISD::OutputArg Arg(Flags, PtrVT, EVT(PtrVT), PtrTy, 0, 0);
+-      CLI.Outs.push_back(Arg);
++      CLI.Outs.insert(CLI.Outs.begin(), Arg);
+       SDValue ArgVal = DAG.getUNDEF(PtrVT);
+-      CLI.OutVals.push_back(ArgVal);
++      CLI.OutVals.insert(CLI.OutVals.begin(), ArgVal);
+     }
+   }
+ 
+@@ -1633,11 +1640,22 @@ SDValue WebAssemblyTargetLowering::LowerFormalArguments(
+ 
+   bool HasSwiftErrorArg = false;
+   bool HasSwiftSelfArg = false;
+-  bool HasSwiftAsyncArg = false;
+-  for (const ISD::InputArg &In : Ins) {
++  std::optional<unsigned> SwiftAsyncIdx;
++  for (auto [I, In] : enumerate(Ins))
++    if (In.Flags.isSwiftAsync())
++      SwiftAsyncIdx = I;
++  // As in computeSignatureVTs, swiftasync or its padding comes first.
++  bool PadSwiftAsync = CallConv == CallingConv::SwiftTail && !SwiftAsyncIdx;
++  auto GetParamIdx = [&](unsigned InIdx) -> unsigned {
++    if (SwiftAsyncIdx)
++      return InIdx == *SwiftAsyncIdx ? 0 : InIdx + (InIdx < *SwiftAsyncIdx);
++    return InIdx + PadSwiftAsync;
++  };
++
++  SmallVector<MVT, 4> ParamVTs;
++  for (auto [I, In] : enumerate(Ins)) {
+     HasSwiftSelfArg |= In.Flags.isSwiftSelf();
+     HasSwiftErrorArg |= In.Flags.isSwiftError();
+-    HasSwiftAsyncArg |= In.Flags.isSwiftAsync();
+     if (In.Flags.isInAlloca())
+       fail(DL, DAG, "WebAssembly hasn't implemented inalloca arguments");
+     if (In.Flags.isNest())
+@@ -1649,18 +1667,25 @@ SDValue WebAssemblyTargetLowering::LowerFormalArguments(
+     // Ignore In.getNonZeroOrigAlign() because all our arguments are passed in
+     // registers.
+     InVals.push_back(In.Used ? DAG.getNode(WebAssemblyISD::ARGUMENT, DL, In.VT,
+-                                           DAG.getTargetConstant(InVals.size(),
++                                           DAG.getTargetConstant(GetParamIdx(I),
+                                                                  DL, MVT::i32))
+                              : DAG.getUNDEF(In.VT));
+ 
+     // Record the number and types of arguments.
+-    MFI->addParam(In.VT);
++    ParamVTs.push_back(In.VT);
+   }
+ 
+-  // For swiftcc and swifttailcc, emit additional swiftself, swifterror, and
+-  // (for swifttailcc) swiftasync arguments if there aren't. These additional
+-  // arguments are also added for callee signature. They are necessary to match
+-  // callee and caller signature for indirect call.
++  if (SwiftAsyncIdx)
++    WebAssembly::moveToFront(ParamVTs, *SwiftAsyncIdx);
++  else if (PadSwiftAsync)
++    ParamVTs.insert(ParamVTs.begin(), getPointerTy(MF.getDataLayout()));
++  for (MVT VT : ParamVTs)
++    MFI->addParam(VT);
++
++  // For swiftcc and swifttailcc, emit additional swiftself and swifterror
++  // arguments if there aren't. These additional arguments are also added for
++  // callee signature. They are necessary to match callee and caller signature
++  // for indirect call.
+   auto PtrVT = getPointerTy(MF.getDataLayout());
+   if (CallConv == CallingConv::Swift || CallConv == CallingConv::SwiftTail) {
+     if (!HasSwiftSelfArg) {
+@@ -1669,9 +1694,6 @@ SDValue WebAssemblyTargetLowering::LowerFormalArguments(
+     if (!HasSwiftErrorArg) {
+       MFI->addParam(PtrVT);
+     }
+-    if (CallConv == CallingConv::SwiftTail && !HasSwiftAsyncArg) {
+-      MFI->addParam(PtrVT);
+-    }
+   }
+   // Varargs are copied into a buffer allocated by the caller, and a pointer to
+   // the buffer is passed as an argument.
+@@ -1683,7 +1705,7 @@ SDValue WebAssemblyTargetLowering::LowerFormalArguments(
+     Chain = DAG.getCopyToReg(
+         Chain, DL, VarargVreg,
+         DAG.getNode(WebAssemblyISD::ARGUMENT, DL, PtrVT,
+-                    DAG.getTargetConstant(Ins.size(), DL, MVT::i32)));
++                    DAG.getTargetConstant(ParamVTs.size(), DL, MVT::i32)));
+     MFI->addParam(PtrVT);
+   }
+ 
+@@ -2217,6 +2239,23 @@ SDValue WebAssemblyTargetLowering::LowerVASTART(SDValue Op,
+                       MachinePointerInfo(SV));
+ }
+ 
++/// Returns true if \p Addr is only the address of loads and stores of \p VT
++/// values.
++static bool isOnlyLoadStoreAddress(SDValue Addr, EVT VT) {
++  return all_of(Addr->uses(), [&](SDUse &Use) {
++    if (Use.getResNo() != Addr.getResNo())
++      return true;
++    SDNode *User = Use.getUser();
++    if (ISD::isNormalLoad(User))
++      return cast<LoadSDNode>(User)->getMemoryVT() == VT;
++    if (ISD::isNormalStore(User)) {
++      auto *SN = cast<StoreSDNode>(User);
++      return SN->getValue() != Addr && SN->getMemoryVT() == VT;
++    }
++    return false;
++  });
++}
++
+ SDValue WebAssemblyTargetLowering::LowerIntrinsic(SDValue Op,
+                                                   SelectionDAG &DAG) const {
+   MachineFunction &MF = DAG.getMachineFunction();
+@@ -2289,6 +2328,42 @@ SDValue WebAssemblyTargetLowering::LowerIntrinsic(SDValue Op,
+   case Intrinsic::thread_pointer: {
+     return SDValue(WebAssembly::getTLSBase(DAG, DL, Subtarget), 0);
+   }
++
++  case Intrinsic::swift_async_context_addr: {
++    auto *FuncInfo = MF.getInfo<WebAssemblyFunctionInfo>();
++    MachineFrameInfo &MFI = MF.getFrameInfo();
++    EVT PtrVT = getPointerTy(MF.getDataLayout());
++
++    // The swiftasync argument is local 0.
++    bool InLocal0 = MF.getFunction().getAttributes().hasAttrSomewhere(
++        Attribute::SwiftAsync);
++    // Local 0 has no address.
++    if (InLocal0 && !isOnlyLoadStoreAddress(Op.getValue(0), PtrVT)) {
++      fail(DL, DAG,
++           "llvm.swift.async.context.addr can only be the address of loads "
++           "and stores");
++      return DAG.getMergeValues({DAG.getPOISON(PtrVT), Op.getOperand(0)}, DL);
++    }
++
++    std::optional<int> FI = FuncInfo->getSwiftAsyncContextFrameIdx();
++    if (!FI) {
++      if (InLocal0) {
++        FI =
++            MFI.CreateStackObject(1, Align(1), /*isSpillSlot=*/false,
++                                  /*Alloca=*/nullptr, TargetStackID::WasmLocal);
++        MFI.setObjectOffset(*FI, 0);
++      } else {
++        // There is no async context. Use a stack slot, as X86 does without an
++        // extended frame.
++        unsigned PtrSize = PtrVT.getStoreSize();
++        FI = MFI.CreateStackObject(PtrSize, Align(PtrSize),
++                                   /*isSpillSlot=*/false);
++      }
++      FuncInfo->setSwiftAsyncContextFrameIdx(*FI);
++    }
++    return DAG.getMergeValues({DAG.getFrameIndex(*FI, PtrVT), Op.getOperand(0)},
++                              DL);
++  }
+   }
+ }
+ 
+diff --git a/llvm/lib/Target/WebAssembly/WebAssemblyMachineFunctionInfo.cpp b/llvm/lib/Target/WebAssembly/WebAssemblyMachineFunctionInfo.cpp
+index 696a9529e..441da0869 100644
+--- a/llvm/lib/Target/WebAssembly/WebAssemblyMachineFunctionInfo.cpp
++++ b/llvm/lib/Target/WebAssembly/WebAssemblyMachineFunctionInfo.cpp
+@@ -78,8 +78,15 @@ void llvm::computeSignatureVTs(const FunctionType *Ty,
+     Params.push_back(PtrVT);
+   }
+ 
+-  for (auto *Param : Ty->params())
++  std::optional<size_t> SwiftAsyncIdx;
++  for (auto [I, Param] : enumerate(Ty->params())) {
++    if (TargetFunc && TargetFunc->hasParamAttribute(I, Attribute::SwiftAsync))
++      SwiftAsyncIdx = Params.size();
+     computeLegalValueVTs(ContextFunc, TM, Param, Params);
++  }
++  // ABI contract: the async context must always be available in local 0.
++  if (SwiftAsyncIdx)
++    WebAssembly::moveToFront(Params, *SwiftAsyncIdx);
+   if (Ty->isVarArg())
+     Params.push_back(PtrVT);
+ 
+@@ -105,7 +112,7 @@ void llvm::computeSignatureVTs(const FunctionType *Ty,
+       Params.push_back(PtrVT);
+     if (TargetFunc->getCallingConv() == CallingConv::SwiftTail &&
+         !HasSwiftAsyncArg)
+-      Params.push_back(PtrVT);
++      Params.insert(Params.begin(), PtrVT);
+   }
+ }
+ 
+diff --git a/llvm/lib/Target/WebAssembly/WebAssemblyMachineFunctionInfo.h b/llvm/lib/Target/WebAssembly/WebAssemblyMachineFunctionInfo.h
+index 3d1c2a08f..43a54f731 100644
+--- a/llvm/lib/Target/WebAssembly/WebAssemblyMachineFunctionInfo.h
++++ b/llvm/lib/Target/WebAssembly/WebAssemblyMachineFunctionInfo.h
+@@ -60,6 +60,9 @@ class WebAssemblyFunctionInfo final : public MachineFunctionInfo {
+   // after WebAssemblyExplicitLocals
+   unsigned FrameBaseLocal = -1U;
+ 
++  // The stack object that llvm.swift.async.context.addr points to.
++  std::optional<int> SwiftAsyncContextFrameIdx;
++
+   // Function properties.
+   bool CFGStackified = false;
+ 
+@@ -117,6 +120,11 @@ public:
+   }
+   void setBasePointerVreg(unsigned Reg) { BasePtrVreg = Reg; }
+ 
++  std::optional<int> getSwiftAsyncContextFrameIdx() const {
++    return SwiftAsyncContextFrameIdx;
++  }
++  void setSwiftAsyncContextFrameIdx(int FI) { SwiftAsyncContextFrameIdx = FI; }
++
+   void stackifyVReg(MachineRegisterInfo &MRI, Register VReg) {
+     assert(MRI.getUniqueVRegDef(VReg));
+     auto I = VReg.virtRegIndex();
+diff --git a/llvm/lib/Target/WebAssembly/WebAssemblyRegColoring.cpp b/llvm/lib/Target/WebAssembly/WebAssemblyRegColoring.cpp
+index 6efe09d77..7e55ca34a 100644
+--- a/llvm/lib/Target/WebAssembly/WebAssemblyRegColoring.cpp
++++ b/llvm/lib/Target/WebAssembly/WebAssemblyRegColoring.cpp
+@@ -18,6 +18,7 @@
+ 
+ #include "WebAssembly.h"
+ #include "WebAssemblyMachineFunctionInfo.h"
++#include "WebAssemblyUtilities.h"
+ #include "llvm/CodeGen/LiveIntervals.h"
+ #include "llvm/CodeGen/MachineBlockFrequencyInfo.h"
+ #include "llvm/CodeGen/MachineRegisterInfo.h"
+@@ -278,6 +279,11 @@ bool WebAssemblyRegColoring::runOnMachineFunction(MachineFunction &MF) {
+     return *LHS < *RHS;
+   });
+ 
++  // ABI contract: the async context must always be available in local 0.
++  // Another value in the same register would make WebAssemblyExplicitLocals
++  // copy the argument to another local.
++  Register SwiftAsyncReg = WebAssembly::getSwiftAsyncArgReg(MF);
++
+   LLVM_DEBUG(dbgs() << "Coloring register intervals:\n");
+   SmallVector<unsigned, 16> SlotMapping(SortedIntervals.size(), -1u);
+   SmallVector<SmallVector<LiveInterval *, 4>, 16> Assignments(
+@@ -291,9 +297,10 @@ bool WebAssemblyRegColoring::runOnMachineFunction(MachineFunction &MF) {
+     const TargetRegisterClass *RC = MRI->getRegClass(Old);
+ 
+     // Check if it's possible to reuse any of the used colors.
+-    if (!MRI->isLiveIn(Old))
++    if (!MRI->isLiveIn(Old) && Old != SwiftAsyncReg)
+       for (unsigned C : UsedColors.set_bits()) {
+-        if (MRI->getRegClass(SortedIntervals[C]->reg()) != RC)
++        if (MRI->getRegClass(SortedIntervals[C]->reg()) != RC ||
++            SortedIntervals[C]->reg() == SwiftAsyncReg)
+           continue;
+         for (LiveInterval *OtherLI : Assignments[C])
+           if (!OtherLI->empty() && OtherLI->overlaps(*LI))
+diff --git a/llvm/lib/Target/WebAssembly/WebAssemblyUtilities.cpp b/llvm/lib/Target/WebAssembly/WebAssemblyUtilities.cpp
+index ac8df67fe..f19578ac1 100644
+--- a/llvm/lib/Target/WebAssembly/WebAssemblyUtilities.cpp
++++ b/llvm/lib/Target/WebAssembly/WebAssemblyUtilities.cpp
+@@ -217,3 +217,17 @@ MachineSDNode *WebAssembly::getTLSBase(SelectionDAG &DAG, const SDLoc &DL,
+     return DAG.getMachineNode(Opcode, DL, {PtrVT, MVT::Other}, {Sym, Chain});
+   return DAG.getMachineNode(Opcode, DL, PtrVT, Sym);
+ }
++
++Register WebAssembly::getSwiftAsyncArgReg(const MachineFunction &MF) {
++  if (none_of(MF.getFunction().args(), [](const Argument &Arg) {
++        return Arg.hasAttribute(Attribute::SwiftAsync);
++      }))
++    return Register();
++  for (const MachineInstr &MI : MF.front()) {
++    if (!isArgument(MI.getOpcode()))
++      break;
++    if (MI.getOperand(1).getImm() == 0)
++      return MI.getOperand(0).getReg();
++  }
++  return Register();
++}
+diff --git a/llvm/lib/Target/WebAssembly/WebAssemblyUtilities.h b/llvm/lib/Target/WebAssembly/WebAssemblyUtilities.h
+index 14ef9d142..2cc259c30 100644
+--- a/llvm/lib/Target/WebAssembly/WebAssemblyUtilities.h
++++ b/llvm/lib/Target/WebAssembly/WebAssemblyUtilities.h
+@@ -17,10 +17,12 @@
+ 
+ #include "llvm/CodeGen/SelectionDAGNodes.h"
+ #include "llvm/Support/CommandLine.h"
++#include <algorithm>
+ 
+ namespace llvm {
+ 
+ class MachineBasicBlock;
++class MachineFunction;
+ class MachineInstr;
+ class MachineOperand;
+ class MCContext;
+@@ -85,6 +87,18 @@ MachineSDNode *getTLSBase(SelectionDAG &DAG, const SDLoc &DL,
+                           const WebAssemblySubtarget *Subtarget,
+                           const SDValue Chain = SDValue());
+ 
++/// Moves the element at \p Idx of \p Range to the front, keeping the order of
++/// the other elements.
++template <typename RangeT> void moveToFront(RangeT &Range, size_t Idx) {
++  std::rotate(Range.begin(), Range.begin() + Idx, Range.begin() + Idx + 1);
++}
++
++/// Returns the virtual register defined by the ARGUMENT instruction of the
++/// swiftasync argument, or an invalid register if there is none. The argument
++/// arrives in local 0, which must hold the async context for the whole
++/// function.
++Register getSwiftAsyncArgReg(const MachineFunction &MF);
++
+ } // end namespace WebAssembly
+ 
+ } // end namespace llvm
+diff --git a/llvm/lib/Transforms/Coroutines/Coroutines.cpp b/llvm/lib/Transforms/Coroutines/Coroutines.cpp
+index 2ecf66d18..b7f792dd7 100644
+--- a/llvm/lib/Transforms/Coroutines/Coroutines.cpp
++++ b/llvm/lib/Transforms/Coroutines/Coroutines.cpp
+@@ -331,6 +331,7 @@ void coro::Shape::analyze(Function &F,
+     RetconLowering.Dealloc = ContinuationId->getDeallocFunction();
+     RetconLowering.ReturnBlock = nullptr;
+     RetconLowering.IsFrameInlineInStorage = false;
++    RetconLowering.TypeId = ContinuationId->getTypeId();
+     break;
+   }
+   default:
+@@ -507,7 +508,10 @@ Value *coro::Shape::emitAlloc(IRBuilder<> &Builder, Value *Size,
+     Size = Builder.CreateIntCast(Size,
+                                  Alloc->getFunctionType()->getParamType(0),
+                                  /*is signed*/ false);
+-    auto *Call = Builder.CreateCall(Alloc, Size);
++    SmallVector<Value *, 2> Args{Size};
++    if (ABI == coro::ABI::RetconOnce && RetconLowering.TypeId)
++      Args.push_back(RetconLowering.TypeId);
++    auto *Call = Builder.CreateCall(Alloc, Args);
+     propagateCallAttrsFromCallee(Call, Alloc);
+     addCallToCallGraph(CG, Call, Alloc);
+     return Call;
+@@ -600,9 +604,14 @@ static void checkWFAlloc(const Instruction *I, Value *V) {
+   if (!FT->getReturnType()->isPointerTy())
+     fail(I, "llvm.coro.* allocator must return a pointer", F);
+ 
+-  if (FT->getNumParams() != 1 ||
+-      !FT->getParamType(0)->isIntegerTy())
+-    fail(I, "llvm.coro.* allocator must take integer as only param", F);
++  if (FT->getNumParams() > 2 || FT->getNumParams() == 0)
++    fail(I, "llvm.coro.* allocator must take either one or two params", F);
++
++  if (FT->getNumParams() == 1 && !FT->getParamType(0)->isIntegerTy())
++    fail(I, "llvm.coro.* allocator must take integer as its first param", F);
++
++  if (FT->getNumParams() == 2 && !FT->getParamType(1)->isIntegerTy())
++    fail(I, "llvm.coro.* allocator must take uint64_t as its second param", F);
+ }
+ 
+ /// Check that the given value is a well-formed deallocator.
+diff --git a/llvm/lib/Transforms/Instrumentation/AddressSanitizer.cpp b/llvm/lib/Transforms/Instrumentation/AddressSanitizer.cpp
+index 65ab49d4e..fe17b1c0d 100644
+--- a/llvm/lib/Transforms/Instrumentation/AddressSanitizer.cpp
++++ b/llvm/lib/Transforms/Instrumentation/AddressSanitizer.cpp
+@@ -1499,6 +1499,12 @@ bool AddressSanitizer::ignoreAccess(Instruction *Inst, Value *Ptr) {
+   if (Ptr->isSwiftError())
+     return true;
+ 
++  // Ignore Swift async context addresses. On WebAssembly they lower to a
++  // local, which cannot have regular uses like an instrumentation function.
++  if (auto *II = dyn_cast<IntrinsicInst>(Ptr);
++      II && II->getIntrinsicID() == Intrinsic::swift_async_context_addr)
++    return true;
++
+   // Treat memory accesses to promotable allocas as non-interesting since they
+   // will not cause memory violations. This greatly speeds up the instrumented
+   // executable at -O0.

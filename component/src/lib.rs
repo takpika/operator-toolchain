@@ -8,16 +8,42 @@ use std::mem::ManuallyDrop;
 use std::os::fd::FromRawFd;
 use std::os::unix::ffi::OsStringExt;
 
+/// Writes `text` to `errors` (a descriptor the caller keeps open).
+fn report(errors: i32, text: &str) {
+    let mut stream = ManuallyDrop::new(unsafe { File::from_raw_fd(errors) });
+    let _ = writeln!(stream, "{text}");
+    let _ = stream.flush();
+}
+
+/// Runs `work`, turning a panic into an error written to `errors` and `code`: a panic would otherwise abort, which in
+/// the app (ios_system's abort) ends only the command's thread, silently, with its message on the app's own stderr.
+fn guarded(errors: i32, code: i32, work: impl FnOnce() -> i32 + std::panic::UnwindSafe) -> i32 {
+    std::panic::set_hook(Box::new(|_| {}));
+    let result = std::panic::catch_unwind(work);
+    let _ = std::panic::take_hook();
+    result.unwrap_or_else(|payload| {
+        let message = payload
+            .downcast_ref::<&str>()
+            .map(|s| s.to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic".to_string());
+        report(errors, &format!("error: internal error: {message}"));
+        code
+    })
+}
+
 /// `wasm-component-ld` with these arguments; errors go to `errors` (a descriptor the caller keeps open).
 #[unsafe(no_mangle)]
 pub extern "C" fn operator_component_ld_main(argc: i32, argv: *const *const c_char, errors: i32) -> i32 {
     let arguments: Vec<OsString> = (0..argc as usize)
         .map(|i| OsString::from_vec(unsafe { CStr::from_ptr(*argv.add(i)) }.to_bytes().to_vec()))
         .collect();
-    let mut stream = ManuallyDrop::new(unsafe { File::from_raw_fd(errors) });
-    let code = wasm_component_ld::run_with(arguments, &mut *stream);
-    let _ = stream.flush();
-    code
+    guarded(errors, 1, move || {
+        let mut stream = ManuallyDrop::new(unsafe { File::from_raw_fd(errors) });
+        let code = wasm_component_ld::run_with(arguments, &mut *stream);
+        let _ = stream.flush();
+        code
+    })
 }
 
 /// Links `count` WebAssembly shared libraries (`dylink.0` modules: a program and every library it needs, by
@@ -28,13 +54,16 @@ pub extern "C" fn operator_component_ld_main(argc: i32, argv: *const *const c_ch
 pub extern "C" fn operator_component_link(output: *const c_char, count: i32, names: *const *const c_char,
                                           paths: *const *const c_char, dl_openable: *const u8, errors: i32) -> i32 {
     let string = |pointer: *const c_char| unsafe { CStr::from_ptr(pointer) }.to_string_lossy().into_owned();
+    guarded(errors, 1, move || {
     let result = (|| -> anyhow::Result<()> {
         let mut linker = wit_component::Linker::default();
         linker.use_built_in_libdl(true);
         linker.encoder().validate(true);
+        let mut given = std::collections::HashSet::new();
         for i in 0..count as usize {
             let name = string(unsafe { *names.add(i) });
-            if name == "libdl.so" {
+            // wit-component refuses a library named twice (it asserts): each once.
+            if name == "libdl.so" || !given.insert(name.clone()) {
                 continue;
             }
             let path = string(unsafe { *paths.add(i) });
@@ -47,10 +76,9 @@ pub extern "C" fn operator_component_link(output: *const c_char, count: i32, nam
     match result {
         Ok(()) => 0,
         Err(error) => {
-            let mut stream = ManuallyDrop::new(unsafe { File::from_raw_fd(errors) });
-            let _ = writeln!(stream, "{error:#}");
-            let _ = stream.flush();
+            report(errors, &format!("{error:#}"));
             1
         }
     }
+    })
 }
