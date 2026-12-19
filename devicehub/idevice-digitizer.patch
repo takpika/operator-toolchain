@@ -1,0 +1,51 @@
+diff --git a/idevice/src/services/core_device/hid.rs b/idevice/src/services/core_device/hid.rs
+index db5be60..4ee2d46 100644
+--- a/idevice/src/services/core_device/hid.rs
++++ b/idevice/src/services/core_device/hid.rs
+@@ -840,17 +840,38 @@ impl<R: ReadWrite> IndigoHidClient<R> {
+         Ok(())
+     }
+ 
+-    /// Indigo's digitizer envelope is not wire-compatible with the captured
+-    /// iOS path. Use [`UniversalHidServiceClient::send_touch`] instead.
++    /// One CoreDevice `IndigoDigitizerEvent`: one or two contacts in 0-1 screen
++    /// space (the fields and values CoreDeviceUtilities' own Codable type uses).
++    /// The screen media stream must be open, as for every touch.
+     pub async fn send_digitizer(
+         &mut self,
+-        _point_one: (f64, f64),
+-        _point_two: Option<(f64, f64)>,
+-        _event_type: DigitizerEventType,
+-        _edge: DigitizerEdge,
+-        _target: DigitizerTarget,
++        point_one: (f64, f64),
++        point_two: Option<(f64, f64)>,
++        event_type: DigitizerEventType,
++        edge: DigitizerEdge,
++        target: DigitizerTarget,
+     ) -> Result<(), HidError> {
+-        Err(HidInputError::UnsupportedIndigoEvent("digitizer").into())
++        fn point((x, y): (f64, f64)) -> XPCObject {
++            let mut d = Dictionary::new();
++            d.insert("x".into(), XPCObject::Double(x));
++            d.insert("y".into(), XPCObject::Double(y));
++            XPCObject::Dictionary(d)
++        }
++        let mut payload = Dictionary::new();
++        payload.insert("pointOne".into(), point(point_one));
++        if let Some(two) = point_two {
++            payload.insert("pointTwo".into(), point(two));
++        }
++        payload.insert("eventType".into(), XPCObject::UInt64(event_type.raw()));
++        payload.insert("edge".into(), XPCObject::UInt64(edge.raw()));
++        payload.insert("target".into(), XPCObject::UInt64(target.raw()));
++        let mut request = Dictionary::new();
++        request.insert("messageType".into(), XPCObject::String("IndigoDigitizerEvent".into()));
++        request.insert("payload".into(), XPCObject::Dictionary(payload));
++        request.insert("featureIdentifier".into(),
++            XPCObject::String("com.apple.coredevice.feature.remote.hid.digitizer".into()));
++        self.inner.send_object(request, false).await?;
++        Ok(())
+     }
+ 
+     /// Indigo's scroll envelope is not wire-compatible with the captured iOS

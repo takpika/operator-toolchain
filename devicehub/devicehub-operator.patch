@@ -1,0 +1,900 @@
+diff --git a/Rust/DeviceHubFFI/include/device_hub_ffi.h b/Rust/DeviceHubFFI/include/device_hub_ffi.h
+index 3bde721..1e670ec 100644
+--- a/Rust/DeviceHubFFI/include/device_hub_ffi.h
++++ b/Rust/DeviceHubFFI/include/device_hub_ffi.h
+@@ -125,6 +125,8 @@ typedef uint64_t DhCapabilities;
+ #define DH_CAPABILITY_MEDIA_GEOMETRY_SNAPSHOTS ((DhCapabilities)1 << 19)
+ /** A discovered endpoint can be authenticated with Pair Verify and no tunnel. */
+ #define DH_CAPABILITY_PAIR_VERIFY_DISCOVERY ((DhCapabilities)1 << 20)
++/** Stateful normalized two-contact touchscreen input (pinch, two-finger drag). */
++#define DH_CAPABILITY_TWO_TOUCH_INPUT ((DhCapabilities)1 << 21)
+ 
+ /** Minimum fail-closed capability set for Pairable Host onboarding. */
+ #define DH_REQUIRED_CAPABILITIES_PAIRING                                      \
+@@ -214,6 +216,8 @@ typedef uint32_t DhRemoteOperation;
+ #define DH_REMOTE_OPERATION_SCREENSHOT ((DhRemoteOperation)1)
+ #define DH_REMOTE_OPERATION_CONTROL_STREAM ((DhRemoteOperation)2)
+ #define DH_REMOTE_OPERATION_PAIR_VERIFY ((DhRemoteOperation)3)
++// Phone Probe: bounded PNG observation with authenticated tap input.
++#define DH_REMOTE_OPERATION_SCREENSHOT_PROBE ((DhRemoteOperation)4)
+ 
+ typedef uint32_t DhVideoNegotiationOutcome;
+ #define DH_VIDEO_NEGOTIATION_SUCCEEDED ((DhVideoNegotiationOutcome)1)
+@@ -549,6 +553,20 @@ typedef struct DhTouchInput {
+   uint32_t reserved;
+ } DhTouchInput;
+ 
++/** Generation-tagged normalized two-contact touchscreen input. Tap is invalid. */
++typedef struct DhTwoTouchInput {
++  uint32_t struct_size;
++  uint32_t abi_version;
++  DhGeneration generation;
++  DhTouchPhase phase;
++  uint16_t x1;
++  uint16_t y1;
++  uint16_t x2;
++  uint16_t y2;
++  /** Must be zero. */
++  uint32_t reserved;
++} DhTwoTouchInput;
++
+ /** Generation-tagged HID Keyboard/Keypad transition. */
+ typedef struct DhKeyboardInput {
+   uint32_t struct_size;
+@@ -674,6 +692,11 @@ DH_NODISCARD
+ DhStatus dh_session_send_touch(DhSession *session, const DhTouchInput *input,
+                                DhError **out_error);
+ 
++/** Queues one ordered normalized two-contact touch transition. */
++DH_NODISCARD
++DhStatus dh_session_send_two_touch(DhSession *session, const DhTwoTouchInput *input,
++                                   DhError **out_error);
++
+ /** Queues one ordered virtual-keyboard transition. */
+ DH_NODISCARD
+ DhStatus dh_session_send_keyboard(DhSession *session,
+diff --git a/Rust/DeviceHubFFI/src/abi.rs b/Rust/DeviceHubFFI/src/abi.rs
+index 3ecebbc..11a2b7e 100644
+--- a/Rust/DeviceHubFFI/src/abi.rs
++++ b/Rust/DeviceHubFFI/src/abi.rs
+@@ -47,6 +47,8 @@ pub const DH_CAPABILITY_RELEASE_ALL_INPUT: u64 = 1 << 18;
+ pub const DH_CAPABILITY_MEDIA_GEOMETRY_SNAPSHOTS: u64 = 1 << 19;
+ /// Rust can authenticate a discovered endpoint with Pair Verify only.
+ pub const DH_CAPABILITY_PAIR_VERIFY_DISCOVERY: u64 = 1 << 20;
++/// Stateful normalized two-contact touchscreen input (pinch, two-finger drag) is implemented.
++pub const DH_CAPABILITY_TWO_TOUCH_INPUT: u64 = 1 << 21;
+ 
+ /// Capability mask implemented by this binary.
+ pub const IMPLEMENTED_CAPABILITIES: u64 = DH_CAPABILITY_SESSION_LIFECYCLE
+@@ -69,7 +71,8 @@ pub const IMPLEMENTED_CAPABILITIES: u64 = DH_CAPABILITY_SESSION_LIFECYCLE
+     | DH_CAPABILITY_SPLIT_MEDIA_CALLBACK
+     | DH_CAPABILITY_RELEASE_ALL_INPUT
+     | DH_CAPABILITY_MEDIA_GEOMETRY_SNAPSHOTS
+-    | DH_CAPABILITY_PAIR_VERIFY_DISCOVERY;
++    | DH_CAPABILITY_PAIR_VERIFY_DISCOVERY
++    | DH_CAPABILITY_TWO_TOUCH_INPUT;
+ 
+ /// Result status returned by every fallible ABI operation.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+@@ -348,6 +351,8 @@ pub enum DhRemoteOperation {
+     ControlStream = 2,
+     /// Authenticate one discovered endpoint with Pair Verify and complete.
+     PairVerify = 3,
++    /// Phone Probe: bounded PNG observation with tap input, without video.
++    ScreenshotProbe = 4,
+ }
+ 
+ /// Result of configuring the caller-owned video receiver.
+@@ -711,6 +716,31 @@ pub struct DhRemoteSessionConfig {
+     pub media_callback_context: *mut c_void,
+ }
+ 
++/// Generation-tagged normalized two-contact touchscreen input. `phase` uses
++/// [`DhTouchPhase`] Down, Move, Up or Cancel; both contacts move together.
++#[derive(Clone, Copy, Debug)]
++#[repr(C)]
++pub struct DhTwoTouchInput {
++    /// Size of this structure in bytes.
++    pub struct_size: u32,
++    /// Must equal [`DH_ABI_VERSION`].
++    pub abi_version: u32,
++    /// Must match the session generation.
++    pub generation: DhGeneration,
++    /// [`DhTouchPhase`] raw value; Tap is invalid.
++    pub phase: u32,
++    /// First contact, normalized from zero through `u16::MAX`.
++    pub x1: u16,
++    /// First contact, normalized from zero through `u16::MAX`.
++    pub y1: u16,
++    /// Second contact, normalized from zero through `u16::MAX`.
++    pub x2: u16,
++    /// Second contact, normalized from zero through `u16::MAX`.
++    pub y2: u16,
++    /// Must be zero.
++    pub reserved: u32,
++}
++
+ /// Generation-tagged normalized touchscreen input.
+ #[derive(Clone, Copy, Debug)]
+ #[repr(C)]
+diff --git a/Rust/DeviceHubFFI/src/lib.rs b/Rust/DeviceHubFFI/src/lib.rs
+index a136518..8bf0c37 100644
+--- a/Rust/DeviceHubFFI/src/lib.rs
++++ b/Rust/DeviceHubFFI/src/lib.rs
+@@ -45,7 +45,8 @@ use std::{
+ pub use abi::*;
+ use model::{
+     HardwareButtonIntent, KeyboardIntent, Operation, PairingOperation, ReleaseAllInputIntent,
+-    RemoteOperation, RotationIntent, TouchIntent, ValidationError, VideoControlDatagram,
++    RemoteOperation, RotationIntent, TouchIntent, TwoTouchIntent, ValidationError,
++    VideoControlDatagram,
+ };
+ use serde::Serialize;
+ use session::PublicFailure;
+@@ -496,6 +497,32 @@ pub unsafe extern "C" fn dh_session_send_touch(
+     })
+ }
+ 
++/// Queues one generation-tagged normalized two-contact touchscreen transition.
++///
++/// # Safety
++///
++/// `session` and `input` must be live for this call, which must not race free.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn dh_session_send_two_touch(
++    session: *mut DhSession,
++    input: *const DhTwoTouchInput,
++    out_error: *mut *mut DhError,
++) -> DhStatus {
++    run_fallible(out_error, || {
++        // SAFETY: Pointer validity is part of this function's ABI contract.
++        let session = unsafe { session.as_ref() }
++            .ok_or_else(|| BoundaryError::invalid_argument("Session pointer must not be null."))?;
++        // SAFETY: Pointer validity is part of this function's ABI contract.
++        let input = unsafe { input.as_ref() }
++            .ok_or_else(|| BoundaryError::invalid_argument("Two-touch input must not be null."))?;
++        let (generation, intent) = TwoTouchIntent::copy_from(input)?;
++        session
++            .inner
++            .send_two_touch(generation, intent)
++            .map_err(Into::into)
++    })
++}
++
+ /// Queues one generation-tagged virtual keyboard transition.
+ ///
+ /// # Safety
+diff --git a/Rust/DeviceHubFFI/src/model.rs b/Rust/DeviceHubFFI/src/model.rs
+index 5ccdd48..d0e4185 100644
+--- a/Rust/DeviceHubFFI/src/model.rs
++++ b/Rust/DeviceHubFFI/src/model.rs
+@@ -14,7 +14,7 @@ use crate::abi::{
+     DH_ABI_VERSION, DhButtonPhase, DhBytes, DhControllerIdentity, DhGeneration, DhHardwareButton,
+     DhHardwareButtonInput, DhIpFamily, DhKeyboardInput, DhKeyboardPhase, DhPairingCompletion,
+     DhPairingSessionConfig, DhReleaseAllInput, DhRemoteSessionConfig, DhResolvedEndpoint,
+-    DhRotationDirection, DhRotationInput, DhTargetPairingRecord, DhTouchInput, DhTouchPhase,
++    DhRotationDirection, DhRotationInput, DhTargetPairingRecord, DhTouchInput, DhTouchPhase, DhTwoTouchInput,
+     DhValidatedRemoteService, DhVideoControlDatagram,
+ };
+ 
+@@ -348,6 +348,7 @@ pub(crate) struct RemoteOperation {
+ /// Copied operation-specific state for an authenticated remote session.
+ #[derive(Clone, Debug)]
+ pub(crate) enum RemoteMode {
++    ScreenshotProbe,
+     Screenshot,
+     ControlStream,
+     PairVerify,
+@@ -363,6 +364,18 @@ pub(crate) enum TouchIntent {
+     Tap { x: u16, y: u16 },
+ }
+ 
++/// Two normalized contacts: (x1, y1, x2, y2).
++pub(crate) type TwoTouchPoints = (u16, u16, u16, u16);
++
++/// Owned, validated two-contact touchscreen intent.
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub(crate) enum TwoTouchIntent {
++    Down(TwoTouchPoints),
++    Move(TwoTouchPoints),
++    Up(TwoTouchPoints),
++    Cancel,
++}
++
+ /// Owned, validated virtual-keyboard intent.
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ pub(crate) enum KeyboardIntent {
+@@ -479,6 +492,14 @@ impl RemoteOperation {
+             "Video negotiator offer is invalid.",
+         )?;
+         let mode = match raw.operation {
++            value if value == crate::abi::DhRemoteOperation::ScreenshotProbe as u32 => {
++                if !offer.is_empty() {
++                    return Err(ValidationError::new(
++                        "Screenshot probes must not include a video negotiator offer.",
++                    ));
++                }
++                RemoteMode::ScreenshotProbe
++            }
+             value if value == crate::abi::DhRemoteOperation::Screenshot as u32 => {
+                 if !offer.is_empty() {
+                     return Err(ValidationError::new(
+@@ -518,6 +539,37 @@ impl RemoteOperation {
+     }
+ }
+ 
++impl TwoTouchIntent {
++    /// Copies and validates one generation-tagged two-contact input.
++    pub(crate) fn copy_from(raw: &DhTwoTouchInput) -> Result<(DhGeneration, Self), ValidationError> {
++        require_struct(
++            raw.struct_size,
++            size_of::<DhTwoTouchInput>(),
++            raw.abi_version,
++            "Two-touch input uses an unsupported ABI contract.",
++        )?;
++        if raw.reserved != 0 {
++            return Err(ValidationError::new("Two-touch input has nonzero reserved fields."));
++        }
++        let points = (raw.x1, raw.y1, raw.x2, raw.y2);
++        let intent = match raw.phase {
++            value if value == DhTouchPhase::Down as u32 => Self::Down(points),
++            value if value == DhTouchPhase::Move as u32 => Self::Move(points),
++            value if value == DhTouchPhase::Up as u32 => Self::Up(points),
++            value if value == DhTouchPhase::Cancel as u32 => {
++                if points != (0, 0, 0, 0) {
++                    return Err(ValidationError::new(
++                        "Cancelled two-touch input must use zero coordinates.",
++                    ));
++                }
++                Self::Cancel
++            }
++            _ => return Err(ValidationError::new("Two-touch input phase is invalid.")),
++        };
++        Ok((raw.generation, intent))
++    }
++}
++
+ impl TouchIntent {
+     /// Copies and validates one generation-tagged touchscreen input.
+     pub(crate) fn copy_from(raw: &DhTouchInput) -> Result<(DhGeneration, Self), ValidationError> {
+@@ -947,6 +999,16 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn screenshot_probe_preserves_authentication_and_rejects_media_offers() {
++        let mode = crate::abi::DhRemoteOperation::ScreenshotProbe as u32;
++        let tag = matching_auth_tag();
++        assert!(matches!(copy_remote_operation(mode, &tag, &[]).unwrap().mode,
++                         RemoteMode::ScreenshotProbe));
++        assert!(copy_remote_operation(mode, &[3; 6], &[]).is_err());
++        assert!(copy_remote_operation(mode, &tag, b"unexpected-media-offer").is_err());
++    }
++
+     fn matching_auth_tag() -> [u8; 6] {
+         compute_auth_tag(&[2; 16], "2C59A560-57EB-48FA-8287-482A30ADE1A1")
+     }
+@@ -1026,6 +1088,31 @@ mod tests {
+         unsafe { RemoteOperation::copy_from(&raw) }
+     }
+ 
++    #[test]
++    fn two_touch_input_validates_phase_and_cancel_shape() {
++        let raw = |phase: DhTouchPhase, points: (u16, u16, u16, u16)| DhTwoTouchInput {
++            struct_size: size_of::<DhTwoTouchInput>() as u32,
++            abi_version: DH_ABI_VERSION,
++            generation: DhGeneration { high: 1, low: 2 },
++            phase: phase as u32,
++            x1: points.0,
++            y1: points.1,
++            x2: points.2,
++            y2: points.3,
++            reserved: 0,
++        };
++        let points = (10, 20, 30, 40);
++        assert_eq!(TwoTouchIntent::copy_from(&raw(DhTouchPhase::Down, points)).unwrap(), (DhGeneration { high: 1, low: 2 }, TwoTouchIntent::Down(points)));
++        assert_eq!(TwoTouchIntent::copy_from(&raw(DhTouchPhase::Move, points)).unwrap(), (DhGeneration { high: 1, low: 2 }, TwoTouchIntent::Move(points)));
++        assert_eq!(TwoTouchIntent::copy_from(&raw(DhTouchPhase::Up, points)).unwrap(), (DhGeneration { high: 1, low: 2 }, TwoTouchIntent::Up(points)));
++        assert_eq!(TwoTouchIntent::copy_from(&raw(DhTouchPhase::Cancel, (0, 0, 0, 0))).unwrap(), (DhGeneration { high: 1, low: 2 }, TwoTouchIntent::Cancel));
++        assert!(TwoTouchIntent::copy_from(&raw(DhTouchPhase::Cancel, points)).is_err());
++        assert!(TwoTouchIntent::copy_from(&raw(DhTouchPhase::Tap, points)).is_err());
++        let mut reserved = raw(DhTouchPhase::Down, points);
++        reserved.reserved = 1;
++        assert!(TwoTouchIntent::copy_from(&reserved).is_err());
++    }
++
+     #[test]
+     fn touch_input_validates_atomic_tap_and_cancel_shape() {
+         let generation = DhGeneration { high: 1, low: 2 };
+diff --git a/Rust/DeviceHubFFI/src/protocol.rs b/Rust/DeviceHubFFI/src/protocol.rs
+index 62f4d7c..c01fcd3 100644
+--- a/Rust/DeviceHubFFI/src/protocol.rs
++++ b/Rust/DeviceHubFFI/src/protocol.rs
+@@ -10,7 +10,8 @@ use std::{
+ use idevice::{
+     IdeviceError, RsdService,
+     core_device::{
+-        ButtonState, CallInfoBlob, DisplayServiceClient, HardwareButton, HevcAccessUnitAssembler,
++        ButtonState, CallInfoBlob, DigitizerEdge, DigitizerEventType, DigitizerTarget,
++        DisplayServiceClient, HardwareButton, HevcAccessUnitAssembler,
+         HevcDepacketizerEvent, HevcDiscontinuity, HevcPacketRejection, HidError, ImageFormat,
+         IndigoHidClient, KeyboardServiceConfiguration, KeyboardUsage, Orientation,
+         OrientationServiceClient, OrientationState, RotationDirection, RtpPacket,
+@@ -38,7 +39,7 @@ use crate::{
+     },
+     model::{
+         KeyboardIntent, Operation, PairingOperation, PeerRecord, RemoteMode, RemoteOperation,
+-        RotationIntent, TouchIntent, ValidationError,
++        RotationIntent, TouchIntent, TwoTouchIntent, TwoTouchPoints, ValidationError,
+     },
+     png::validate_png,
+     session::{
+@@ -60,6 +61,8 @@ const VIDEO_FEEDBACK_INTERVAL: Duration = Duration::from_millis(50);
+ const INPUT_TIMEOUT: Duration = Duration::from_secs(12);
+ const INPUT_CLEANUP_TIMEOUT: Duration = Duration::from_secs(3);
+ const INPUT_TAP_HOLD: Duration = Duration::from_millis(50);
++/// How long modifiers are held alone before their key goes down, and after it comes up.
++const INPUT_MODIFIER_LEAD: Duration = Duration::from_millis(30);
+ const LOCK_BUTTON_HOLD: Duration = Duration::from_millis(300);
+ const SIRI_BUTTON_HOLD: Duration = Duration::from_secs(1);
+ const PERSISTENCE_TIMEOUT: Duration = Duration::from_secs(30);
+@@ -143,6 +146,8 @@ async fn run_pairing(
+         ));
+     }
+     emitter.listener_ready(port)?;
++    let code = PairableHost::<RpPairingSocket<TcpStream>>::new_code();
++    emitter.pairing_code(code.to_string())?;
+     emitter.phase(
+         DhConnectionPhase::AwaitingPairingPeer,
+         DhSessionState::Running,
+@@ -168,7 +173,7 @@ async fn run_pairing(
+         alt_irk: *operation.controller.alternate_irk,
+     };
+     let socket = RpPairingSocket::new_device(stream);
+-    let mut host = PairableHost::new(socket, host_info);
++    let mut host = PairableHost::new(socket, host_info).with_code(code);
+     let pin_emitter = emitter.clone();
+     let persist_gate = persistence.clone();
+ 
+@@ -402,6 +407,12 @@ async fn run_remote(
+     let readiness = verify_developer_readiness(&mut adapter, &mut handshake).await?;
+ 
+     match operation.mode {
++        RemoteMode::ScreenshotProbe => {
++            let cancellation = cancellation.ok_or_else(|| PublicFailure::new(
++                "invalid_state", "png_input", false, "Missing owned cancellation channel."))?;
++            run_png_input_probe(&readiness, &mut adapter, &mut handshake, &emitter,
++                                controls, cancellation).await
++        }
+         RemoteMode::Screenshot => {
+             capture_screenshot(&readiness, &mut adapter, &mut handshake, &emitter).await?;
+             stage(
+@@ -469,12 +480,19 @@ async fn capture_screenshot(
+     provider: &mut impl RsdProvider,
+     handshake: &mut RsdHandshake,
+     emitter: &EventEmitter,
+-) -> Result<(), PublicFailure> {
++) -> Result<crate::png::PngDimensions, PublicFailure> {
+     emitter.phase(
+         DhConnectionPhase::CapturingScreenshot,
+         DhSessionState::Connected,
+     )?;
+     let mut screenshot_client = open_screenshot_service(readiness, provider, handshake).await?;
++    read_probe_frame(&mut screenshot_client, emitter).await
++}
++
++async fn read_probe_frame(
++    screenshot_client: &mut ScreenCaptureServiceClient<Box<dyn idevice::ReadWrite>>,
++    emitter: &EventEmitter,
++) -> Result<crate::png::PngDimensions, PublicFailure> {
+     let screenshot = stage(
+         SCREENSHOT_TIMEOUT,
+         PublicFailure::new(
+@@ -494,7 +512,127 @@ async fn capture_screenshot(
+             "The target returned an invalid PNG screenshot.",
+         )
+     })?;
+-    emitter.screenshot(screenshot, dimensions)
++    emitter.screenshot(screenshot, dimensions)?;
++    Ok(dimensions)
++}
++
++// Phone Probe: PNG capture and authenticated input share one owned session.
++// The capture future is retained while input is serviced, never restarted by a tap.
++async fn run_png_input_probe(
++    readiness: &DeveloperReady,
++    adapter: &mut tcp::handle::AdapterHandle,
++    handshake: &mut RsdHandshake,
++    emitter: &EventEmitter,
++    mut controls: ControlGate,
++    mut cancellation: tokio::sync::watch::Receiver<bool>,
++) -> Result<(), PublicFailure> {
++    for name in [UNIVERSAL_HID_SERVICE, INDIGO_HID_SERVICE, ORIENTATION_SERVICE] {
++        require_prepared_service(handshake, name)?;
++    }
++    emitter.phase(DhConnectionPhase::OpeningInput, DhSessionState::Connected)?;
++    let mut universal_hid = stage(INPUT_TIMEOUT, input_service_connection_failed(),
++        UniversalHidServiceClient::connect_rsd(adapter, handshake)).await?;
++    let mut indigo_hid = stage(INPUT_TIMEOUT, input_service_connection_failed(),
++        IndigoHidClient::connect_rsd(adapter, handshake)).await?;
++    let mut orientation = stage(INPUT_TIMEOUT, orientation_service_connection_failed(),
++        OrientationServiceClient::connect_rsd(adapter, handshake)).await?;
++    let initial_orientation = stage(INPUT_TIMEOUT, orientation_state_failed(),
++        orientation.current_orientation()).await?;
++    let keyboard_service_id = stage(INPUT_TIMEOUT, input_service_connection_failed(),
++        universal_hid.create_keyboard_service(&KeyboardServiceConfiguration::default())).await?;
++    tokio::time::sleep(Duration::from_millis(300)).await;
++    controls.enable_input();
++    emitter.input_ready()?;
++    let mut cleanup = InputCleanupState::default();
++    let mut screen = open_screenshot_service(readiness, adapter, handshake).await?;
++    let result = 'probe: loop {
++        let capture = async {
++            // Reuse the service between frames. Reconnect if iOS closes it.
++            let dimensions = match read_probe_frame(&mut screen, emitter).await {
++                Ok(frame) => frame,
++                Err(_) => {
++                    screen = open_screenshot_service(readiness, adapter, handshake).await?;
++                    read_probe_frame(&mut screen, emitter).await?
++                }
++            };
++            let mut geometry = DhDisplayGeometry {
++                pixel_width: dimensions.width, pixel_height: dimensions.height,
++                orientation: DhOrientation::Unknown as u32,
++                non_flat_orientation: DhOrientation::Unknown as u32,
++                orientation_locked: 0, reserved: [0; 7],
++            };
++            // This portrait-only experiment rejects rotated frames in the app.
++            update_geometry_orientation(&mut geometry, &initial_orientation)?;
++            emitter.display_geometry(geometry)?;
++            emitter.phase(DhConnectionPhase::Ready, DhSessionState::Connected)?;
++            tokio::time::sleep(Duration::from_millis(65)).await;
++            Ok::<(), PublicFailure>(())
++        };
++        tokio::pin!(capture);
++        loop {
++            tokio::select! {
++                biased;
++                _ = cancellation.changed() => break 'probe Ok(()),
++                command = controls.receive() => {
++                    let Some(command) = command else {
++                        break 'probe Err(PublicFailure::new("control_channel_closed",
++                            "png_input", false, "The input channel closed."));
++                    };
++                    // The PNG runtime admits touch, keyboard and cleanup only.
++                    if !png_input_command_allowed(&command) {
++                        break 'probe Err(PublicFailure::new("unsupported_probe_command",
++                            "png_input", false, "This runtime accepts touch, keyboard and cleanup."));
++                    }
++                    if let Err(failure) = handle_control_command(command, None, 0,
++                        &mut universal_hid, keyboard_service_id, &mut indigo_hid,
++                        &mut orientation, &mut cleanup).await {
++                        break 'probe Err(failure);
++                    }
++                }
++                outcome = &mut capture => {
++                    if let Err(failure) = outcome { break 'probe Err(failure); }
++                    break;
++                }
++            }
++        }
++    };
++    cleanup_inputs(&mut cleanup, &mut universal_hid, keyboard_service_id, &mut indigo_hid).await;
++    result
++}
++
++fn png_input_command_allowed(command: &ControlCommand) -> bool {
++    // Home and the side button in every phase: presses in a row, and the side
++    // button held for Siri. (Not rotation or video, which need the stream.)
++    matches!(command, ControlCommand::Touch(_) | ControlCommand::TwoTouch(_) | ControlCommand::Keyboard(_) |
++                     ControlCommand::HardwareButton(crate::model::HardwareButtonIntent {
++                         button: DhHardwareButton::Home | DhHardwareButton::Lock, ..
++                     }) | ControlCommand::ReleaseAllInput)
++}
++
++#[cfg(test)]
++mod png_input_tests {
++    use super::*;
++    #[test]
++    fn admits_gestures_keyboard_cleanup_but_not_video() {
++        for intent in [TouchIntent::Down { x: 1, y: 2 }, TouchIntent::Move { x: 2, y: 3 },
++                       TouchIntent::Up { x: 2, y: 3 }, TouchIntent::Cancel, TouchIntent::Tap { x: 1, y: 2 }] {
++            assert!(png_input_command_allowed(&ControlCommand::Touch(intent)));
++        }
++        assert!(png_input_command_allowed(&ControlCommand::Keyboard(KeyboardIntent::Tap { usage: 4, modifiers: 0 })));
++        assert!(png_input_command_allowed(&ControlCommand::ReleaseAllInput));
++        assert!(png_input_command_allowed(&ControlCommand::TwoTouch(TwoTouchIntent::Down((1, 2, 3, 4)))));
++        for button in [DhHardwareButton::Home, DhHardwareButton::Lock] {
++            for phase in [DhButtonPhase::Down, DhButtonPhase::Up, DhButtonPhase::Cancel, DhButtonPhase::Tap] {
++                assert!(png_input_command_allowed(&ControlCommand::HardwareButton(
++                    crate::model::HardwareButtonIntent { button, phase })));
++            }
++        }
++        assert!(!png_input_command_allowed(&ControlCommand::HardwareButton(
++            crate::model::HardwareButtonIntent { button: DhHardwareButton::VolumeUp, phase: DhButtonPhase::Tap })));
++        assert!(!png_input_command_allowed(&ControlCommand::VideoNegotiation));
++        assert!(!png_input_command_allowed(&ControlCommand::Rotate(RotationIntent::Left)));
++        assert!(!png_input_command_allowed(&ControlCommand::VideoControlDatagram(crate::model::VideoControlDatagram { bytes: vec![] })));
++    }
+ }
+ 
+ fn nonzero_video_ssrc(identifier: uuid::Uuid) -> u32 {
+@@ -737,7 +875,7 @@ async fn run_control_stream(
+                 let trace_label = input_trace_label(&command);
+                 if let Err(failure) = handle_control_command(
+                         command,
+-                        &video_udp,
++                        Some(&video_udp),
+                         VIDEO_SENDER_PORT,
+                         &mut universal_hid,
+                         keyboard_service_id,
+@@ -770,6 +908,7 @@ fn input_trace_label(command: &ControlCommand) -> Option<String> {
+     match command {
+         ControlCommand::Touch(TouchIntent::Tap { .. }) => Some("touch_tap".into()),
+         ControlCommand::Touch(_) => Some("touch_edge".into()),
++        ControlCommand::TwoTouch(_) => Some("two_touch_edge".into()),
+         ControlCommand::Keyboard(KeyboardIntent::Tap { .. }) => Some("keyboard_tap".into()),
+         ControlCommand::Keyboard(_) => Some("keyboard_edge".into()),
+         ControlCommand::HardwareButton(intent) => Some(
+@@ -813,6 +952,8 @@ fn require_control_services(handshake: &RsdHandshake) -> Result<(), PublicFailur
+ #[derive(Default)]
+ struct InputCleanupState {
+     touch_active: bool,
++    /// Where the active two-contact touch last was, so teardown can lift both fingers there.
++    two_touch: Option<TwoTouchPoints>,
+     pressed_keys: BTreeMap<u16, u8>,
+     pressed_buttons: Vec<HardwareButton>,
+ }
+@@ -820,6 +961,7 @@ struct InputCleanupState {
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+ enum InputReleaseAction {
+     Touch,
++    TwoTouch(TwoTouchPoints),
+     Keyboard,
+     HardwareButton(HardwareButton),
+ }
+@@ -830,6 +972,9 @@ impl InputCleanupState {
+         if self.touch_active {
+             plan.push(InputReleaseAction::Touch);
+         }
++        if let Some(points) = self.two_touch {
++            plan.push(InputReleaseAction::TwoTouch(points));
++        }
+         if !self.pressed_keys.is_empty() {
+             plan.push(InputReleaseAction::Keyboard);
+         }
+@@ -846,6 +991,7 @@ impl InputCleanupState {
+     fn did_release(&mut self, action: InputReleaseAction) {
+         match action {
+             InputReleaseAction::Touch => self.touch_active = false,
++            InputReleaseAction::TwoTouch(_) => self.two_touch = None,
+             InputReleaseAction::Keyboard => self.pressed_keys.clear(),
+             InputReleaseAction::HardwareButton(button) => {
+                 if let Some(index) = self
+@@ -878,6 +1024,9 @@ impl InputReleaseSink for HidInputReleaseSink<'_> {
+                     .send_touch(TouchEvent::Cancel, None)
+                     .await
+             }
++            InputReleaseAction::TwoTouch(points) => {
++                send_two_touch(self.indigo_hid, points, DigitizerEventType::End).await
++            }
+             InputReleaseAction::Keyboard => {
+                 self.universal_hid
+                     .cancel_keyboard(self.keyboard_service_id, None)
+@@ -1033,12 +1182,40 @@ async fn handle_keyboard_intent_with_sink(
+             if next.insert(usage, modifiers).is_some() {
+                 return Err(invalid_keyboard_transition());
+             }
++            // iOS turns one report into key events in usage order, so a key and its modifiers pressed in the same
++            // report reach it key first (command+v arrives as a plain v). Press the modifiers alone first and
++            // release them last, as a person does.
++            let previous_usages = keyboard_usages(&previous)?;
++            let mut held = previous_usages.clone();
++            for bit in 0..8 {
++                if modifiers & (1 << bit) != 0 {
++                    held.insert(
++                        KeyboardUsage::new(0xE0 + bit)
++                            .map_err(|error| classify_hid_error(error.into(), "keyboard_input"))?,
++                    );
++                }
++            }
++            let chord = held != previous_usages;
++            if chord {
++                // Pessimistically mark the key held so a failure part-way is released by teardown.
++                cleanup.pressed_keys = next.clone();
++                sink.replace(held.clone())
++                    .await
++                    .map_err(|error| classify_hid_error(error, "keyboard_input"))?;
++                tokio::time::sleep(INPUT_MODIFIER_LEAD).await;
++            }
+             sink.replace(keyboard_usages(&next)?)
+                 .await
+                 .map_err(|error| classify_hid_error(error, "keyboard_input"))?;
+             cleanup.pressed_keys = next;
+             tokio::time::sleep(INPUT_TAP_HOLD).await;
+-            sink.replace(keyboard_usages(&previous)?)
++            if chord {
++                sink.replace(held)
++                    .await
++                    .map_err(|error| classify_hid_error(error, "keyboard_input"))?;
++                tokio::time::sleep(INPUT_MODIFIER_LEAD).await;
++            }
++            sink.replace(previous_usages)
+                 .await
+                 .map_err(|error| classify_hid_error(error, "keyboard_input"))?;
+             cleanup.pressed_keys = previous;
+@@ -1118,6 +1295,24 @@ async fn handle_hardware_button_with_sink(
+     Ok(())
+ }
+ 
++/// One Indigo digitizer event with both contacts, in the 0-1 screen space CoreDevice uses.
++async fn send_two_touch(
++    indigo_hid: &mut IndigoHidClient<Box<dyn idevice::ReadWrite>>,
++    (x1, y1, x2, y2): TwoTouchPoints,
++    kind: DigitizerEventType,
++) -> Result<(), HidError> {
++    let unit = |value: u16| f64::from(value) / f64::from(u16::MAX);
++    indigo_hid
++        .send_digitizer(
++            (unit(x1), unit(y1)),
++            Some((unit(x2), unit(y2))),
++            kind,
++            DigitizerEdge::None,
++            DigitizerTarget::MainScreen,
++        )
++        .await
++}
++
+ fn remove_last_button(buttons: &mut Vec<HardwareButton>, button: HardwareButton) {
+     if let Some(index) = buttons.iter().rposition(|candidate| *candidate == button) {
+         buttons.remove(index);
+@@ -1127,7 +1322,7 @@ fn remove_last_button(buttons: &mut Vec<HardwareButton>, button: HardwareButton)
+ #[allow(clippy::too_many_arguments)]
+ async fn handle_control_command(
+     command: ControlCommand,
+-    video_udp: &tcp::handle::UdpSocketHandle,
++    video_udp: Option<&tcp::handle::UdpSocketHandle>,
+     remote_video_port: u16,
+     universal_hid: &mut UniversalHidServiceClient<Box<dyn idevice::ReadWrite>>,
+     keyboard_service_id: u64,
+@@ -1137,6 +1332,7 @@ async fn handle_control_command(
+ ) -> Result<(), PublicFailure> {
+     match command {
+         ControlCommand::VideoControlDatagram(datagram) => video_udp
++            .ok_or_else(video_control_delivery_failed)?
+             .send_to(remote_video_port, datagram.bytes)
+             .await
+             .map_err(|_| video_control_delivery_failed()),
+@@ -1182,6 +1378,33 @@ async fn handle_control_command(
+             }
+             Ok(())
+         }
++        ControlCommand::TwoTouch(intent) => {
++            let (points, kind) = match intent {
++                TwoTouchIntent::Down(points) => (points, DigitizerEventType::Start),
++                TwoTouchIntent::Move(points) => (points, DigitizerEventType::Position),
++                TwoTouchIntent::Up(points) => (points, DigitizerEventType::End),
++                TwoTouchIntent::Cancel => match cleanup.two_touch {
++                    Some(points) => (points, DigitizerEventType::End),
++                    None => return Ok(()),
++                },
++            };
++            if kind == DigitizerEventType::Start {
++                // Pessimistically mark active first so a failed start is lifted by teardown.
++                cleanup.two_touch = Some(points);
++            } else if cleanup.two_touch.is_none() {
++                return Err(PublicFailure::new(
++                    "two_touch_not_active",
++                    "touch_input",
++                    false,
++                    "A two-touch move or release arrived without an active two-touch.",
++                ));
++            }
++            send_two_touch(indigo_hid, points, kind)
++                .await
++                .map_err(|error| classify_hid_error(error, "touch_input"))?;
++            cleanup.two_touch = if kind == DigitizerEventType::End { None } else { Some(points) };
++            Ok(())
++        }
+         ControlCommand::Keyboard(intent) => {
+             let mut sink = HidKeyboardStateSink {
+                 universal_hid,
+@@ -3525,13 +3748,31 @@ mod tests {
+         .unwrap();
+         assert_eq!(
+             keyboard.attempts,
+-            vec![vec![0x04, 0x05, 0xE0, 0xE1], vec![0x05, 0xE1]]
++            vec![
++                vec![0x05, 0xE0, 0xE1],
++                vec![0x04, 0x05, 0xE0, 0xE1],
++                vec![0x05, 0xE0, 0xE1],
++                vec![0x05, 0xE1],
++            ]
+         );
+         assert_eq!(
+             keyboard_cleanup.pressed_keys,
+             BTreeMap::from([(0x05, 0b0000_0010)])
+         );
+ 
++        // A key without modifiers is still one press and one release.
++        let mut plain_cleanup = InputCleanupState::default();
++        let mut plain = MockKeyboardStateSink::default();
++        handle_keyboard_intent_with_sink(
++            KeyboardIntent::Tap { usage: 0x19, modifiers: 0 },
++            &mut plain_cleanup,
++            &mut plain,
++        )
++        .await
++        .unwrap();
++        assert_eq!(plain.attempts, vec![vec![0x19], Vec::new()]);
++        assert!(plain_cleanup.pressed_keys.is_empty());
++
+         let mut failed_keyboard_cleanup = InputCleanupState::default();
+         let mut failed_keyboard = MockKeyboardStateSink {
+             fail_at: Some(2),
+@@ -3550,7 +3791,7 @@ mod tests {
+         assert_eq!(failure.code, "input_delivery_failed");
+         assert_eq!(
+             failed_keyboard.attempts,
+-            vec![vec![0x04, 0xE0, 0xE7], Vec::new()]
++            vec![vec![0xE0, 0xE7], vec![0x04, 0xE0, 0xE7]]
+         );
+         assert_eq!(
+             failed_keyboard_cleanup.pressed_keys,
+@@ -3627,6 +3868,7 @@ mod tests {
+         runtime.block_on(async {
+             let mut cleanup = InputCleanupState {
+                 touch_active: true,
++                two_touch: Some((1, 2, 3, 4)),
+                 pressed_keys: BTreeMap::from([(0x04, 0), (0x05, 0b0000_0010)]),
+                 pressed_buttons: vec![HardwareButton::Home, HardwareButton::VolumeUp],
+             };
+@@ -3643,12 +3885,14 @@ mod tests {
+                 sink.attempts,
+                 vec![
+                     InputReleaseAction::Touch,
++                    InputReleaseAction::TwoTouch((1, 2, 3, 4)),
+                     InputReleaseAction::Keyboard,
+                     InputReleaseAction::HardwareButton(HardwareButton::VolumeUp),
+                     InputReleaseAction::HardwareButton(HardwareButton::Home),
+                 ]
+             );
+             assert!(!cleanup.touch_active);
++            assert_eq!(cleanup.two_touch, None);
+             assert_eq!(
+                 cleanup.pressed_keys,
+                 BTreeMap::from([(0x04, 0), (0x05, 0b0000_0010)])
+diff --git a/Rust/DeviceHubFFI/src/session.rs b/Rust/DeviceHubFFI/src/session.rs
+index 20420f8..cee4d1e 100644
+--- a/Rust/DeviceHubFFI/src/session.rs
++++ b/Rust/DeviceHubFFI/src/session.rs
+@@ -27,7 +27,7 @@ use crate::{
+     },
+     model::{
+         HardwareButtonIntent, KeyboardIntent, Operation, PeerRecord, RotationIntent, TouchIntent,
+-        VideoControlDatagram,
++        TwoTouchIntent, VideoControlDatagram,
+     },
+     png::PngDimensions,
+ };
+@@ -182,6 +182,7 @@ pub(crate) enum ControlCommand {
+     VideoNegotiation,
+     VideoControlDatagram(VideoControlDatagram),
+     Touch(TouchIntent),
++    TwoTouch(TwoTouchIntent),
+     Keyboard(KeyboardIntent),
+     HardwareButton(HardwareButtonIntent),
+     Rotate(RotationIntent),
+@@ -986,6 +987,15 @@ impl Session {
+         self.enqueue_control(ControlCommand::Touch(intent), "touch_input")
+     }
+ 
++    pub(crate) fn send_two_touch(
++        &self,
++        generation: DhGeneration,
++        intent: TwoTouchIntent,
++    ) -> Result<(), PublicFailure> {
++        self.require_input_ready(generation)?;
++        self.enqueue_control(ControlCommand::TwoTouch(intent), "touch_input")
++    }
++
+     pub(crate) fn send_keyboard(
+         &self,
+         generation: DhGeneration,
+@@ -1172,7 +1182,7 @@ fn run_worker(
+     let is_control_stream = matches!(
+         &operation,
+         Operation::Remote(operation)
+-            if matches!(&operation.mode, crate::model::RemoteMode::ControlStream)
++            if matches!(&operation.mode, crate::model::RemoteMode::ControlStream | crate::model::RemoteMode::ScreenshotProbe)
+     );
+     let result = if is_control_stream {
+         Some(runtime.block_on(crate::protocol::run(
+diff --git a/Rust/DeviceHubFFI/tests/ffi_lifecycle.rs b/Rust/DeviceHubFFI/tests/ffi_lifecycle.rs
+index b33f205..96af760 100644
+--- a/Rust/DeviceHubFFI/tests/ffi_lifecycle.rs
++++ b/Rust/DeviceHubFFI/tests/ffi_lifecycle.rs
+@@ -11,6 +11,7 @@ use device_hub_ffi::{
+     DH_CAPABILITY_GENERATION_TAGGED_EVENTS, DH_CAPABILITY_HARDWARE_BUTTON_INPUT,
+     DH_CAPABILITY_HEVC_ACCESS_UNITS, DH_CAPABILITY_KEYBOARD_INPUT,
+     DH_CAPABILITY_MEDIA_GEOMETRY_SNAPSHOTS, DH_CAPABILITY_PAIR_VERIFY_DISCOVERY,
++    DH_CAPABILITY_TWO_TOUCH_INPUT,
+     DH_CAPABILITY_PAIRABLE_HOST, DH_CAPABILITY_PNG_SCREENSHOT, DH_CAPABILITY_RAW_VIDEO_DATAGRAMS,
+     DH_CAPABILITY_RELEASE_ALL_INPUT, DH_CAPABILITY_ROTATION, DH_CAPABILITY_RSD_METADATA,
+     DH_CAPABILITY_SENSITIVE_INPUT_COPY, DH_CAPABILITY_SESSION_LIFECYCLE,
+@@ -154,6 +155,7 @@ fn reports_the_exact_reviewed_abi_capability_set() {
+             | DH_CAPABILITY_RELEASE_ALL_INPUT
+             | DH_CAPABILITY_MEDIA_GEOMETRY_SNAPSHOTS
+             | DH_CAPABILITY_PAIR_VERIFY_DISCOVERY
++            | DH_CAPABILITY_TWO_TOUCH_INPUT
+     );
+ 
+     // SAFETY: Both functions return process-lifetime NUL-terminated strings.
+diff --git a/Rust/DeviceHubFFI/tests/ffi_smoke.c b/Rust/DeviceHubFFI/tests/ffi_smoke.c
+index 92dc06d..6079803 100644
+--- a/Rust/DeviceHubFFI/tests/ffi_smoke.c
++++ b/Rust/DeviceHubFFI/tests/ffi_smoke.c
+@@ -27,6 +27,7 @@ _Static_assert(sizeof(DhPairingSessionConfig) == 88,
+ _Static_assert(sizeof(DhRemoteSessionConfig) == 104,
+                "DhRemoteSessionConfig ABI drift");
+ _Static_assert(sizeof(DhTouchInput) == 40, "DhTouchInput ABI drift");
++_Static_assert(sizeof(DhTwoTouchInput) == 40, "DhTwoTouchInput ABI drift");
+ _Static_assert(sizeof(DhKeyboardInput) == 32, "DhKeyboardInput ABI drift");
+ _Static_assert(sizeof(DhHardwareButtonInput) == 40,
+                "DhHardwareButtonInput ABI drift");
+diff --git a/Rust/DeviceHubFFI/tests/header_contract.rs b/Rust/DeviceHubFFI/tests/header_contract.rs
+index 49d41c6..7adbe5b 100644
+--- a/Rust/DeviceHubFFI/tests/header_contract.rs
++++ b/Rust/DeviceHubFFI/tests/header_contract.rs
+@@ -10,7 +10,7 @@ use device_hub_ffi::{
+     DhKeyboardInput, DhKeyboardPhase, DhOrientation, DhPairingCompletion, DhPairingSessionConfig,
+     DhPersistenceOutcome, DhReleaseAllInput, DhRemoteOperation, DhRemoteSessionConfig,
+     DhResolvedEndpoint, DhRotationDirection, DhRotationInput, DhRsdMetadata, DhSessionState,
+-    DhTargetPairingRecord, DhTouchInput, DhTouchPhase, DhValidatedRemoteService, DhVerifiedPeer,
++    DhTargetPairingRecord, DhTouchInput, DhTouchPhase, DhTwoTouchInput, DhValidatedRemoteService, DhVerifiedPeer,
+     DhVideoAccessUnit, DhVideoConfiguration, DhVideoControlDatagram, DhVideoDatagram,
+     DhVideoDiscontinuity, DhVideoNegotiationOutcome,
+ };
+@@ -29,6 +29,7 @@ fn public_header_declares_the_complete_exported_surface() {
+         "dh_session_complete_persistence",
+         "dh_session_complete_video_negotiation",
+         "dh_session_send_touch",
++        "dh_session_send_two_touch",
+         "dh_session_send_keyboard",
+         "dh_session_send_hardware_button",
+         "dh_session_rotate",
+@@ -64,6 +65,7 @@ fn public_header_declares_the_complete_exported_surface() {
+         "DhPairingSessionConfig",
+         "DhRemoteSessionConfig",
+         "DhTouchInput",
++        "DhTwoTouchInput",
+         "DhKeyboardInput",
+         "DhHardwareButtonInput",
+         "DhRotationInput",
+@@ -110,6 +112,7 @@ fn public_header_declares_the_complete_exported_surface() {
+         "DH_CAPABILITY_RELEASE_ALL_INPUT",
+         "DH_CAPABILITY_MEDIA_GEOMETRY_SNAPSHOTS",
+         "DH_CAPABILITY_PAIR_VERIFY_DISCOVERY",
++        "DH_CAPABILITY_TWO_TOUCH_INPUT",
+         "DH_REQUIRED_CAPABILITIES_PAIRING",
+         "DH_REQUIRED_CAPABILITIES_SCREENSHOT",
+         "DH_REQUIRED_CAPABILITIES_LIVE_CONTROL",
+@@ -163,6 +166,7 @@ fn documented_64_bit_sizes_and_alignments_match_rust() {
+     assert_layout::<DhPairingSessionConfig>(88, 8);
+     assert_layout::<DhRemoteSessionConfig>(104, 8);
+     assert_layout::<DhTouchInput>(40, 8);
++    assert_layout::<DhTwoTouchInput>(40, 8);
+     assert_layout::<DhKeyboardInput>(32, 8);
+     assert_layout::<DhHardwareButtonInput>(40, 8);
+     assert_layout::<DhVideoControlDatagram>(40, 8);
+@@ -253,6 +257,10 @@ fn documented_64_bit_field_offsets_match_rust() {
+ 
+     assert_eq!(offset_of!(DhTouchInput, phase), 24);
+     assert_eq!(offset_of!(DhTouchInput, reserved), 32);
++    assert_eq!(offset_of!(DhTwoTouchInput, phase), 24);
++    assert_eq!(offset_of!(DhTwoTouchInput, x1), 28);
++    assert_eq!(offset_of!(DhTwoTouchInput, y2), 34);
++    assert_eq!(offset_of!(DhTwoTouchInput, reserved), 36);
+     assert_eq!(offset_of!(DhKeyboardInput, usage), 28);
+     assert_eq!(offset_of!(DhKeyboardInput, modifiers), 30);
+     assert_eq!(offset_of!(DhKeyboardInput, reserved), 31);
