@@ -72,6 +72,69 @@ index b814153c..5b5a8415 100644
    }
  
    /// Allocate string inside ScanningService.
+diff --git a/include/swift/AST/PluginLoader.h b/include/swift/AST/PluginLoader.h
+index 07406dbb..747a39f8 100644
+--- a/include/swift/AST/PluginLoader.h
++++ b/include/swift/AST/PluginLoader.h
+@@ -92,6 +92,11 @@ public:
+   /// instance is simply returned.
+   llvm::Expected<CompilerPlugin *> getInProcessPlugins();
+ 
++  /// Get the plugin server linked into the program (see PluginRegistry).
++  llvm::Expected<CompilerPlugin *> getBuiltinPlugins() {
++    return getRegistry()->getBuiltinPlugins();
++  }
++
+   /// Launch the specified executable plugin path resolving the path with the
+   /// current VFS. If it fails to load the plugin, a diagnostic is emitted, and
+   /// returns a nullptr.
+diff --git a/include/swift/AST/PluginRegistry.h b/include/swift/AST/PluginRegistry.h
+index 4faf2bb6..8af8531b 100644
+--- a/include/swift/AST/PluginRegistry.h
++++ b/include/swift/AST/PluginRegistry.h
+@@ -123,6 +123,14 @@ public:
+   static llvm::Expected<std::unique_ptr<InProcessPlugins>>
+   create(const char *serverPath);
+ 
++  /// Create an instance around a plugin server linked into this program
++  /// (builtin macro plugins, for hosts that cannot load libraries).
++  static std::unique_ptr<InProcessPlugins>
++  createBuiltin(HandleMessageFunction handleMessageFn) {
++    return std::unique_ptr<InProcessPlugins>(
++        new InProcessPlugins("<builtin>", handleMessageFn));
++  }
++
+   /// Send a message to the plugin.
+   llvm::Error sendMessage(llvm::StringRef message) override;
+ 
+@@ -211,6 +219,9 @@ class PluginRegistry {
+   /// The in-process plugin server.
+   std::unique_ptr<InProcessPlugins> inProcessPlugins;
+ 
++  /// The plugin server linked into this program, if any.
++  std::unique_ptr<InProcessPlugins> builtinPlugins;
++
+   /// Record of loaded plugin executables.
+   llvm::StringMap<std::unique_ptr<LoadedExecutablePlugin>>
+       LoadedPluginExecutables;
+@@ -230,6 +241,17 @@ public:
+   llvm::Expected<CompilerPlugin *>
+   getInProcessPlugins(llvm::StringRef serverPath);
+ 
++  /// Get the plugin server linked into this program. Its macro modules are
++  /// listed by 'builtinMacroPluginModules()'.
++  llvm::Expected<CompilerPlugin *> getBuiltinPlugins();
++
++  /// The module names the linked-in plugin server implements, separated by
++  /// commas, or an empty string when there is no such server.
++  static llvm::StringRef builtinMacroPluginModules();
++
++  /// The library path that stands for a builtin plugin module.
++  static constexpr llvm::StringLiteral builtinLibraryPrefix = "<builtin>/";
++
+   /// Load an executable plugin specified by \p path in \p fs.
+   /// If \p path plugin is already loaded, this returns the cached object.
+   llvm::Expected<CompilerPlugin *>
 diff --git a/include/swift/Basic/Program.h b/include/swift/Basic/Program.h
 index bfe2f93e..c8a722f8 100644
 --- a/include/swift/Basic/Program.h
@@ -272,6 +335,71 @@ index 1b897af6..7ffb9905 100644
  }
  
  StringRef SwiftDependencyScanningService::save(StringRef str) {
+diff --git a/lib/AST/PluginLoader.cpp b/lib/AST/PluginLoader.cpp
+index 485128ae..e9f508c3 100644
+--- a/lib/AST/PluginLoader.cpp
++++ b/lib/AST/PluginLoader.cpp
+@@ -239,6 +239,16 @@ PluginLoader::getPluginMap() {
+     llvm_unreachable("unhandled PluginSearchOption::Kind");
+   }
+ 
++  // Macro modules implemented by a plugin server linked into the program.
++  SmallVector<StringRef, 16> builtinModules;
++  PluginRegistry::builtinMacroPluginModules().split(builtinModules, ',',
++                                                     -1, false);
++  for (StringRef moduleName : builtinModules) {
++    std::string libPath =
++        (PluginRegistry::builtinLibraryPrefix + moduleName).str();
++    try_emplace(moduleName, libPath, /*executablePath=*/"");
++  }
++
+   return map;
+ }
+ 
+diff --git a/lib/AST/PluginRegistry.cpp b/lib/AST/PluginRegistry.cpp
+index d516d086..c67895fe 100644
+--- a/lib/AST/PluginRegistry.cpp
++++ b/lib/AST/PluginRegistry.cpp
+@@ -34,6 +34,39 @@
+ 
+ using namespace swift;
+ 
++// A plugin server may be linked into the program that hosts the compiler, for
++// hosts that cannot load plugin libraries (an app on iOS). These weak
++// definitions stand for "none"; the server's own (strong) ones replace them
++// when it is linked in.
++extern "C" __attribute__((weak)) const char *
++swift_builtin_macro_plugin_modules(void) {
++  return nullptr;
++}
++extern "C" __attribute__((weak)) bool
++swift_builtin_macro_plugins_handle_message(const char *requestData,
++                                           size_t requestLength,
++                                           char **responseDataPtr,
++                                           size_t *responseDataLengthPtr) {
++  return true;
++}
++
++llvm::StringRef PluginRegistry::builtinMacroPluginModules() {
++  const char *modules = swift_builtin_macro_plugin_modules();
++  return modules ? modules : "";
++}
++
++llvm::Expected<CompilerPlugin *> PluginRegistry::getBuiltinPlugins() {
++  std::lock_guard<std::mutex> lock(mtx);
++  if (builtinMacroPluginModules().empty())
++    return llvm::createStringError(llvm::inconvertibleErrorCode(),
++                                   "no builtin macro plugins");
++  if (!builtinPlugins)
++    builtinPlugins = InProcessPlugins::createBuiltin(
++        swift_builtin_macro_plugins_handle_message);
++  builtinPlugins->setDumpMessaging(dumpMessaging);
++  return builtinPlugins.get();
++}
++
+ PluginRegistry::PluginRegistry() {
+   dumpMessaging = ::getenv("SWIFT_DUMP_PLUGIN_MESSAGING") != nullptr;
+ }
 diff --git a/lib/Basic/CMakeLists.txt b/lib/Basic/CMakeLists.txt
 index 8d674e74..fbc7e731 100644
 --- a/lib/Basic/CMakeLists.txt
@@ -2424,6 +2552,35 @@ index 133dcbc3..be607593 100644
 -  LI.verify();
 +  LI.verify(*Dominance);
  }
+diff --git a/lib/Sema/TypeCheckMacros.cpp b/lib/Sema/TypeCheckMacros.cpp
+index a1c9fb4b..a54b20d1 100644
+--- a/lib/Sema/TypeCheckMacros.cpp
++++ b/lib/Sema/TypeCheckMacros.cpp
+@@ -283,7 +283,10 @@ initializePlugin(ASTContext &ctx, CompilerPlugin *plugin, StringRef libraryPath,
+ #if SWIFT_BUILD_SWIFT_SYNTAX
+     llvm::SmallString<128> resolvedLibraryPath;
+     auto fs = ctx.getPluginLoader().getPluginLoadingFS();
+-    if (auto err = fs->getRealPath(libraryPath, resolvedLibraryPath)) {
++    if (libraryPath.starts_with(PluginRegistry::builtinLibraryPrefix)) {
++      // Linked into the program: there is no file.
++      resolvedLibraryPath = libraryPath;
++    } else if (auto err = fs->getRealPath(libraryPath, resolvedLibraryPath)) {
+       return llvm::createStringError(err, err.message());
+     }
+ 
+@@ -358,7 +361,11 @@ CompilerPluginLoadRequest::evaluate(Evaluator &evaluator, ASTContext *ctx,
+                           });
+   } else if (!entry.libraryPath.empty()) {
+ 
+-    llvm::Expected<CompilerPlugin *> plugins = loader.getInProcessPlugins();
++    bool builtin =
++        StringRef(entry.libraryPath)
++            .starts_with(PluginRegistry::builtinLibraryPrefix);
++    llvm::Expected<CompilerPlugin *> plugins =
++        builtin ? loader.getBuiltinPlugins() : loader.getInProcessPlugins();
+     if (plugins) {
+       plugins =
+           initializePlugin(*ctx, plugins.get(), entry.libraryPath, moduleName);
 diff --git a/lib/Serialization/Serialization.cpp b/lib/Serialization/Serialization.cpp
 index 319e0b4b..b0386fcf 100644
 --- a/lib/Serialization/Serialization.cpp

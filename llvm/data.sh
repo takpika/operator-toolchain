@@ -2,10 +2,11 @@
 # The data clang needs, unpacked into the user's folder by clang-setup: the wasm32-wasip3 sysroot (wasi-libc,
 # libc++ with and without exceptions, static and shared), wasm32-wasip1-threads' (for -pthread) and clang's own headers
 # and builtins; with SWIFT_STATIC (lib/swift_static of swift/stdlib-wasip3.sh's build), Swift's standard library for the
-# same target, which swiftc finds at lib/swift_static. Output: OUT/clang-data.tar
-# Usage: data.sh BUILD OUT [SWIFT_STATIC]
+# same target, which swiftc finds at lib/swift_static; with RT_IOS (rt-ios.sh's lib/darwin), compiler-rt's builtins
+# for iOS apps. Output: OUT/clang-data.tar
+# Usage: data.sh BUILD OUT [SWIFT_STATIC] [RT_IOS]
 set -euo pipefail
-BUILD=$1; OUT=$2; SWIFT_STATIC=${3:-}
+BUILD=$1; OUT=$2; SWIFT_STATIC=${3:-}; RT_IOS=${4:-}
 WASI_SDK=34
 SYSROOT_SHA=9d813544eeebe38b7b8f2244ed591de46b6db812c6dd1a257ff9f0d2a905a2be
 BUILTINS_SHA=eee3e634dcf71aa22b1333391623cf5c9965a637dc428a27b1a858c026c587f1
@@ -66,9 +67,9 @@ rm -rf "$SYSROOT/lib/wasm32-wasip3/llvm-lto" "$SYSROOT/lib/wasm32-wasip3"/*/llvm
 RESOURCE="$ROOT/lib/clang/$MAJOR"
 mkdir -p "$RESOURCE/lib/wasm32-unknown-wasip3"
 cp -R "$BUILD/lib/clang/$MAJOR/include" "$RESOURCE/"
-# Intrinsics and wrappers for other CPUs and GPUs.
+# Intrinsics and wrappers for other CPUs and GPUs (arm64's NEON and ACLE headers stay, for iOS apps).
 ( cd "$RESOURCE/include" && rm -rf cuda_wrappers openmp_wrappers ppc_wrappers llvm_libc_wrappers zos_wrappers \
-    hlsl hlsl*.h *intrin*.h arm_*.h avx*.h amx*.h riscv_*.h sifive_*.h hexagon_*.h hvx_*.h __clang_cuda_*.h \
+    hlsl hlsl*.h *intrin*.h arm_sve.h arm_sme.h arm_mve.h arm_cde.h arm_cmse.h avx*.h amx*.h riscv_*.h sifive_*.h hexagon_*.h hvx_*.h __clang_cuda_*.h \
     __clang_hip_*.h cuda*.h opencl-c*.h htm*.h altivec.h s390intrin.h vecintrin.h velintrin*.h lasx*.h lsx*.h \
     larchintrin.h msa.h mmintrin.h xmmintrin.h emmintrin.h pmmintrin.h tmmintrin.h smmintrin.h nmmintrin.h \
     wmmintrin.h ammintrin.h mm3dnow.h mm_malloc.h cpuid.h gfni*.h sha*.h vaes*.h vpclmul*.h prfchw*.h \
@@ -78,6 +79,10 @@ cp "$WORK/download/libclang_rt-$WASI_SDK.0/wasm32-unknown-wasip3/libclang_rt.bui
 mkdir -p "$RESOURCE/lib/wasm32-unknown-wasip1-threads"
 cp "$WORK/download/libclang_rt-$WASI_SDK.0/wasm32-unknown-wasip1-threads/libclang_rt.builtins.a" \
     "$RESOURCE/lib/wasm32-unknown-wasip1-threads/"
+if [ -n "$RT_IOS" ]; then
+    mkdir -p "$RESOURCE/lib/darwin"
+    cp "$RT_IOS/libclang_rt.ios.a" "$RESOURCE/lib/darwin/"
+fi
 if [ -n "$SWIFT_STATIC" ]; then
     SWIFT="$ROOT/lib/swift_static"
     mkdir -p "$SWIFT"

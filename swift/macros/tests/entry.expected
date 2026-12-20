@@ -1,0 +1,422 @@
+@__swiftmacro_7SwiftUI17EnvironmentValuesV5entryE6accent5EntryfMa_.swift
+------------------------------
+{
+    get {
+        self[__Key_accent.self]
+    }
+    set {
+        self[__Key_accent.self] = newValue
+    }
+    _modify {
+        yield &self[__Key_accent.self]
+    }
+}
+------------------------------
+@__swiftmacro_7SwiftUI17EnvironmentValuesV5entryE6accent5EntryfMp_.swift
+------------------------------
+private struct __Key_accent: SwiftUICore.EnvironmentKey {
+    @SwiftUICore.__EntryDefaultValue
+    static var defaultValue: Color = .red
+}
+------------------------------
+@__swiftmacro_7SwiftUI17EnvironmentValuesV5entryE12__Key_accent33_B77C0CE5EAE4B31867B5C194452901FDLLV12defaultValue014__EntryDefaultQ0fMa_.swift
+------------------------------
+{
+    get {
+        .red
+    }
+}
+------------------------------
+@__swiftmacro_7SwiftUI17EnvironmentValuesV5entryE5count5EntryfMa_.swift
+------------------------------
+{
+    get {
+        self[__Key_count.self]
+    }
+    set {
+        self[__Key_count.self] = newValue
+    }
+    _modify {
+        yield &self[__Key_count.self]
+    }
+}
+------------------------------
+@__swiftmacro_7SwiftUI17EnvironmentValuesV5entryE5count5EntryfMp_.swift
+------------------------------
+private struct __Key_count: SwiftUICore.EnvironmentKey {
+    @SwiftUICore.__EntryDefaultValue
+    static var defaultValue: Int = 0
+}
+------------------------------
+@__swiftmacro_7SwiftUI17EnvironmentValuesV5entryE11__Key_count33_B77C0CE5EAE4B31867B5C194452901FDLLV12defaultValue014__EntryDefaultQ0fMa_.swift
+------------------------------
+{
+    get {
+        0
+    }
+}
+------------------------------
+@__swiftmacro_7SwiftUI17EnvironmentValuesV5entryE5maybe5EntryfMa_.swift
+------------------------------
+{
+    get {
+        self[__Key_maybe.self]
+    }
+    set {
+        self[__Key_maybe.self] = newValue
+    }
+    _modify {
+        yield &self[__Key_maybe.self]
+    }
+}
+------------------------------
+@__swiftmacro_7SwiftUI17EnvironmentValuesV5entryE5maybe5EntryfMp_.swift
+------------------------------
+private struct __Key_maybe: SwiftUICore.EnvironmentKey {
+    @SwiftUICore.__EntryDefaultValue
+    static var defaultValue: String? = nil
+}
+------------------------------
+@__swiftmacro_7SwiftUI17EnvironmentValuesV5entryE11__Key_maybe33_B77C0CE5EAE4B31867B5C194452901FDLLV12defaultValue014__EntryDefaultQ0fMa_.swift
+------------------------------
+{
+    get {
+        nil
+    }
+}
+------------------------------
+@__swiftmacro_7SwiftUI17EnvironmentValuesV5entryE7closure5EntryfMa_.swift
+------------------------------
+{
+    get {
+        self[__Key_closure.self]
+    }
+    set {
+        self[__Key_closure.self] = newValue
+    }
+    _modify {
+        yield &self[__Key_closure.self]
+    }
+}
+------------------------------
+@__swiftmacro_7SwiftUI17EnvironmentValuesV5entryE7closure5EntryfMp_.swift
+------------------------------
+private struct __Key_closure: SwiftUICore.EnvironmentKey {
+    @SwiftUICore.__EntryDefaultValue
+    static var defaultValue: () -> Void = {}
+}
+------------------------------
+@__swiftmacro_7SwiftUI17EnvironmentValuesV5entryE13__Key_closure33_B77C0CE5EAE4B31867B5C194452901FDLLV12defaultValue014__EntryDefaultQ0fMa_.swift
+------------------------------
+{
+    get {
+        {
+        }
+    }
+}
+------------------------------
+@__swiftmacro_7SwiftUI13FocusedValuesV5entryE9selection5EntryfMa_.swift
+------------------------------
+{
+    get {
+        self[__Key_selection.self]
+    }
+    set {
+        self[__Key_selection.self] = newValue
+    }
+    _modify {
+        yield &self[__Key_selection.self]
+    }
+}
+------------------------------
+@__swiftmacro_7SwiftUI13FocusedValuesV5entryE9selection5EntryfMp_.swift
+------------------------------
+private struct __Key_selection: SwiftUI.FocusedValueKey {
+    typealias Value = String
+}
+------------------------------
+@__swiftmacro_7SwiftUI11TransactionV5entryE4fast5EntryfMa_.swift
+------------------------------
+{
+    get {
+        self[__Key_fast.self]
+    }
+    set {
+        self[__Key_fast.self] = newValue
+    }
+    _modify {
+        yield &self[__Key_fast.self]
+    }
+}
+------------------------------
+@__swiftmacro_7SwiftUI11TransactionV5entryE4fast5EntryfMp_.swift
+------------------------------
+private struct __Key_fast: SwiftUICore.TransactionKey {
+    @SwiftUICore.__EntryDefaultValue
+    static var defaultValue: Bool = false
+}
+------------------------------
+@__swiftmacro_7SwiftUI11TransactionV5entryE10__Key_fast33_B77C0CE5EAE4B31867B5C194452901FDLLV12defaultValue014__EntryDefaultP0fMa_.swift
+------------------------------
+{
+    get {
+        false
+    }
+}
+------------------------------
+@__swiftmacro_7SwiftUI15ContainerValuesV5entryE4tag25EntryfMa_.swift
+------------------------------
+{
+    get {
+        self[__Key_tag2.self]
+    }
+    set {
+        self[__Key_tag2.self] = newValue
+    }
+    _modify {
+        yield &self[__Key_tag2.self]
+    }
+}
+------------------------------
+@__swiftmacro_7SwiftUI15ContainerValuesV5entryE4tag25EntryfMp_.swift
+------------------------------
+private struct __Key_tag2: SwiftUICore.ContainerValueKey {
+    @SwiftUICore.__EntryDefaultValue
+    static var defaultValue: Int = 1
+}
+------------------------------
+@__swiftmacro_7SwiftUI15ContainerValuesV5entryE10__Key_tag233_B77C0CE5EAE4B31867B5C194452901FDLLV12defaultValue014__EntryDefaultQ0fMa_.swift
+------------------------------
+{
+    get {
+        1
+    }
+}
+------------------------------
+@__swiftmacro_7SwiftUI17EnvironmentValuesV5entryE3box5EntryfMa_.swift
+------------------------------
+{
+    get {
+        self[__Key_box.self]
+    }
+    set {
+        self[__Key_box.self] = newValue
+    }
+    _modify {
+        yield &self[__Key_box.self]
+    }
+}
+------------------------------
+@__swiftmacro_7SwiftUI17EnvironmentValuesV5entryE3box5EntryfMp_.swift
+------------------------------
+private struct __Key_box: SwiftUICore.EnvironmentKey {
+    @SwiftUICore.__EntryDefaultValue
+    static var defaultValue: Box = Box()
+    #sourceLocation(file: "entry/entry.swift", line: 14)
+    private static let _typeCheck: Void = #_SwiftUIEntryTypeCheck(Value.self, macroName: "Entry", propertyName: "box")
+    #sourceLocation()
+}
+------------------------------
+@__swiftmacro_7SwiftUI17EnvironmentValuesV5entryE9__Key_box33_B77C0CE5EAE4B31867B5C194452901FDLLV12defaultValue014__EntryDefaultQ0fMa_.swift
+------------------------------
+{
+    get {
+        Box()
+    }
+}
+------------------------------
+entry.swift:7:25: warning: Storing a closure in '@Entry var closure' may invalidate dependents on every update because closures may not be comparable. (from macro 'Entry ')
+ 5 |     @Entry var count: Int = 0
+ 6 |     @Entry var maybe: String?
+ 7 |     @Entry var closure: () -> Void = {}
+   |                         `- warning: Storing a closure in '@Entry var closure' may invalidate dependents on every update because closures may not be comparable. (from macro 'Entry ')
+ 8 | }
+ 9 | extension FocusedValues { @Entry var selection: String? }
+
+@__swiftmacro_5entry0077___swiftmacro_7SwiftUI17EnvironmentValuesV5entryE3box5EntryfMp_swift_yIIHBayHafMX4_42_33_B77C0CE5EAE4B31867B5C194452901FDLl22_SwiftUIEntryTypeCheckfMf_.swift
+------------------------------
+()
+------------------------------
+@__swiftmacro_5entry4Wave10AnimatablefMm_.swift
+------------------------------
+#_SwiftUIAnimatableDataProperty(animatableMacroContext: #"{"fileName":"\"entry.swift\"","animatableDataName":"$s5entry4Wave10AnimatablefMm_15_animatableDatafMu_","varDecls":[{"name":"amplitude","line":"18"},{"name":"phase","line":"19"}]}"#, kind: SwiftUICore._animatableMacroKind())
+
+nonisolated var animatableData: some VectorArithmetic {
+    get {
+        $s5entry4Wave10AnimatablefMm_15_animatableDatafMu_
+    }
+    set {
+        nonisolated func inferType<T, U>(_ t: T) -> U {
+            t as! U
+        }
+        $s5entry4Wave10AnimatablefMm_15_animatableDatafMu_ = inferType(newValue)
+    }
+}
+------------------------------
+@__swiftmacro_5entry0016entryswift_eCJAcfMX0_0_33_B77C0CE5EAE4B31867B5C194452901FDLl30_SwiftUIAnimatableDataPropertyfMf_.swift
+------------------------------
+@SwiftUICore._AnimatablePairData
+private nonisolated var $s5entry4Wave10AnimatablefMm_15_animatableDatafMu_ = {
+    #sourceLocation(file: "entry.swift", line: 18)
+    let amplitude = #_SwiftUIAnimatableProperty(Self[_animatableType: \.amplitude])
+    #sourceLocation()
+    #sourceLocation(file: "entry.swift", line: 19)
+    let phase = #_SwiftUIAnimatableProperty(Self[_animatableType: \.phase])
+    #sourceLocation()
+    return SwiftUICore.AnimatablePair(
+        amplitude,
+        phase
+    )
+}()
+------------------------------
+@__swiftmacro_5entry4Wave10AnimatablefMe_.swift
+------------------------------
+extension Wave: nonisolated SwiftUICore.Animatable {
+}
+------------------------------
+@__swiftmacro_5entry4WaveV5count17AnimatableIgnoredfMa_.swift
+------------------------------
+
+------------------------------
+@__swiftmacro_5entry0016entryswift_eCJAcfMX0_0_30_SwiftUIAnimatableDataPropertyfMf_01_bcE0fMf_.swift
+------------------------------
+Self[_animatableType: \.amplitude]
+------------------------------
+@__swiftmacro_5entry0016entryswift_eCJAcfMX0_0_30_SwiftUIAnimatableDataPropertyfMf_01_bcE0fMf0_.swift
+------------------------------
+Self[_animatableType: \.phase]
+------------------------------
+@__swiftmacro_5entry4WaveV50$s5entry4Wave10AnimatablefMm_15_animatableDatafMu_33_B77C0CE5EAE4B31867B5C194452901FDLL19_AnimatablePairDatafMa_.swift
+------------------------------
+{
+    get {
+        let amplitude = self[_animatableValue: \.amplitude]
+        let phase = self[_animatableValue: \.phase]
+        return SwiftUICore.AnimatablePair(
+            amplitude,
+            phase
+        )
+    }
+    set {
+        self[_animatableValue: \.amplitude] = newValue.first
+        self[_animatableValue: \.phase] = newValue.second
+    }
+}
+------------------------------
+@__swiftmacro_5entry3One10AnimatablefMm_.swift
+------------------------------
+#_SwiftUIAnimatableDataProperty(animatableMacroContext: #"{"fileName":"\"entry.swift\"","animatableDataName":"$s5entry3One10AnimatablefMm_15_animatableDatafMu_","varDecls":[{"name":"a","line":"26"}]}"#, kind: SwiftUICore._animatableMacroKind())
+
+nonisolated var animatableData: some VectorArithmetic {
+    get {
+        $s5entry3One10AnimatablefMm_15_animatableDatafMu_
+    }
+    set {
+        nonisolated func inferType<T, U>(_ t: T) -> U {
+            t as! U
+        }
+        $s5entry3One10AnimatablefMm_15_animatableDatafMu_ = inferType(newValue)
+    }
+}
+------------------------------
+@__swiftmacro_5entry0016entryswift_eCJAcfMX0_0_33_B77C0CE5EAE4B31867B5C194452901FDLl30_SwiftUIAnimatableDataPropertyfMf_.swift
+------------------------------
+@SwiftUICore._AnimatablePairData
+private nonisolated var $s5entry3One10AnimatablefMm_15_animatableDatafMu_ = {
+    #sourceLocation(file: "entry.swift", line: 26)
+    let a = #_SwiftUIAnimatableProperty(Self[_animatableType: \.a])
+    #sourceLocation()
+    return a.zero
+}()
+------------------------------
+@__swiftmacro_5entry3One10AnimatablefMe_.swift
+------------------------------
+extension One: nonisolated SwiftUICore.Animatable {
+}
+------------------------------
+@__swiftmacro_5entry0016entryswift_eCJAcfMX0_0_30_SwiftUIAnimatableDataPropertyfMf_01_bcE0fMf_.swift
+------------------------------
+Self[_animatableType: \.a]
+------------------------------
+@__swiftmacro_5entry3OneV49$s5entry3One10AnimatablefMm_15_animatableDatafMu_33_B77C0CE5EAE4B31867B5C194452901FDLL19_AnimatablePairDatafMa_.swift
+------------------------------
+{
+    get {
+        let a = self[_animatableValue: \.a]
+        return a
+    }
+    set {
+        self[_animatableValue: \.a] = newValue
+    }
+}
+------------------------------
+@__swiftmacro_5entry0016entryswift_eCJAcfMX34_0_33_B77C0CE5EAE4B31867B5C194452901FDLl7PreviewfMf_.swift
+------------------------------
+@available(iOS 17.0, macOS 14.0, tvOS 17.0, visionOS 1.0, watchOS 10.0, *)
+nonisolated struct $s5entry0016entryswift_eCJAcfMX34_0_33_B77C0CE5EAE4B31867B5C194452901FDLl7PreviewfMf_15PreviewRegistryfMu_: DeveloperToolsSupport.PreviewRegistry {
+    static var fileID: String {
+        "entry/entry.swift"
+    }
+    static var line: Int {
+        35
+    }
+    static var column: Int {
+        1
+    }
+
+    @MainActor static func makePreview() throws -> DeveloperToolsSupport.Preview {
+        DeveloperToolsSupport.Preview {
+            func __b_buildView(@SwiftUI.ViewBuilder body: () -> any SwiftUI.View) -> any SwiftUI.View {
+                body()
+            }
+            return __b_buildView {
+                P()
+            }
+        }
+    }
+}
+------------------------------
+@__swiftmacro_5entry0016entryswift_eCJAcfMX35_0_33_B77C0CE5EAE4B31867B5C194452901FDLl7PreviewfMf0_.swift
+------------------------------
+@available(iOS 17.0, macOS 14.0, tvOS 17.0, visionOS 1.0, watchOS 10.0, *)
+nonisolated struct $s5entry0016entryswift_eCJAcfMX35_0_33_B77C0CE5EAE4B31867B5C194452901FDLl7PreviewfMf0_15PreviewRegistryfMu_: DeveloperToolsSupport.PreviewRegistry {
+    static var fileID: String {
+        "entry/entry.swift"
+    }
+    static var line: Int {
+        36
+    }
+    static var column: Int {
+        1
+    }
+
+    @MainActor static func makePreview() throws -> DeveloperToolsSupport.Preview {
+        DeveloperToolsSupport.Preview("Named") {
+            struct __P_Previewable_Transform_Wrapper: SwiftUI.View {
+                @State var on = false
+
+                var body: some SwiftUI.View {
+                    Toggle("x", isOn: $on)
+                }
+            }
+            return __P_Previewable_Transform_Wrapper()
+        }
+    }
+}
+------------------------------
+entry/entry.swift:14:43: warning: Storing a class type in '@Entry var box' may invalidate dependents on every update because the default value is reallocated on every access. Initialize the default value elsewhere and reference it from the '@Entry' declaration. (from macro '_SwiftUIEntryTypeCheck')
+`- entry.swift:14:58: note: expanded code originates here
+12 | 
+13 | final class Box { var v = 0 }
+14 | extension EnvironmentValues { @Entry var box: Box = Box() }
+   |                               `- note: in expansion of macro 'Entry' on property 'box' here
+   +--- macro expansion @Entry -----------------------------------------
+   |3 |     static var defaultValue: Box = Box()
+   |4 |     #sourceLocation(file: "entry/entry.swift", line: 14)
+   |5 |     private static let _typeCheck: Void = #_SwiftUIEntryTypeCheck(Value.self, macroName: "Entry", propertyName: "box")
+   |  |                                           `- warning: Storing a class type in '@Entry var box' may invalidate dependents on every update because the default value is reallocated on every access. Initialize the default value elsewhere and reference it from the '@Entry' declaration. (from macro '_SwiftUIEntryTypeCheck')
+   |6 |     #sourceLocation()
+   |7 | }
+   +--------------------------------------------------------------------
+15 | 
+16 | @Animatable

@@ -6,7 +6,10 @@
 # devicehub-media-diagnostics.patch, in devicehub-operator.patch), sessions without the two-minute limit, the Home
 # button, frames every 65 ms on one screenshot connection, the pairing code shown before the iPhone connects
 # (idevice-pairing-code.patch), and two-finger touches sent as CoreDevice digitizer events (idevice-digitizer.patch,
-# with dh_session_send_two_touch in devicehub-operator.patch).
+# with dh_session_send_two_touch in devicehub-operator.patch), and developer sessions for the `device` command:
+# install, launch (also stopped, for a debugger), apps, processes, kill, uninstall and logs, and a relay to the
+# device's debugserver for `lldb --device` (devicehub-operator.patch, with idevice's debug_proxy feature;
+# idevice-app-list.patch adds the keys iOS 27's app list asks for).
 # Usage: build.sh iphoneos|iphonesimulator WORK (writes WORK/out/PLATFORM/DeviceHubFFI.framework). Needs rustup with
 # Rust 1.95.0 and the aarch64-apple-ios and aarch64-apple-ios-sim targets.
 set -euo pipefail
@@ -39,6 +42,7 @@ if [ ! -d "$IDEVICE" ]; then
     git -C "$IDEVICE" apply "$SRC/Vendor/patches/idevice-device-hub.patch"
     git -C "$IDEVICE" apply "$HERE/idevice-pairing-code.patch"
     git -C "$IDEVICE" apply "$HERE/idevice-digitizer.patch"
+    git -C "$IDEVICE" apply "$HERE/idevice-app-list.patch"
 fi
 [ "$(git -C "$IDEVICE" rev-parse HEAD)" = "$IDEVICE_COMMIT" ] || { echo "error: idevice is not $IDEVICE_COMMIT"; exit 1; }
 

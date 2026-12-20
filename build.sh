@@ -21,11 +21,11 @@ if [ ! -d "$WORK/ios_system.xcframework" ]; then
 fi
 IOS_SYSTEM_FW="$WORK/ios_system.xcframework"
 
-# LLVM: clang, lld and the libc/runtimes headers its build reads.
+# LLVM: clang, lld, lldb and the libc/runtimes headers its build reads.
 SRC="$WORK/llvm-project"
 if [ ! -d "$SRC" ]; then
     git clone -q --depth 1 --branch "$LLVM_TAG" --filter=blob:none --sparse https://github.com/llvm/llvm-project.git "$SRC"
-    git -C "$SRC" sparse-checkout set llvm clang lld cmake third-party libunwind/include libc runtimes
+    git -C "$SRC" sparse-checkout set llvm clang lld cmake third-party libunwind/include libc runtimes compiler-rt lldb
 fi
 [ "$(git -C "$SRC" rev-parse HEAD)" = "$LLVM_COMMIT" ] || { echo "error: $LLVM_TAG is not $LLVM_COMMIT"; exit 1; }
 python3 -I "$HERE/llvm/patch.py" "$SRC"
@@ -33,6 +33,15 @@ for PLATFORM in iphoneos iphonesimulator; do
     BUILD="$WORK/build-$PLATFORM"
     [ -f "$BUILD/build.ninja" ] || "$HERE/llvm/configure.sh" "$SRC" "$BUILD" "$PLATFORM" "$IOS_SYSTEM_FW" > "$WORK/configure-$PLATFORM.log"
     ninja -C "$BUILD" clang lld llvm-ar llvm-nm > "$WORK/ninja-$PLATFORM.log"
+    if [ "$PLATFORM" = iphoneos ]; then
+        # lldb: its libraries and the objects of liblldb and of its driver, which framework.sh links into the
+        # framework. liblldb's own dylib does not link for iOS (-z defs), so that link alone may fail.
+        DRIVER_OBJ=tools/lldb/tools/driver/CMakeFiles/lldb.dir
+        ninja -C "$BUILD" -k 0 liblldb "$DRIVER_OBJ/Driver.cpp.o" "$DRIVER_OBJ/Platform.cpp.o" \
+            > "$WORK/ninja-lldb.log" 2>&1 || true
+        FAILED=$(grep '^FAILED' "$WORK/ninja-lldb.log" | grep -v 'lib/liblldb\.[0-9.]*dylib' || true)
+        if [ -n "$FAILED" ] || [ ! -f "$BUILD/lib/liblldbCore.a" ]; then echo "error: lldb did not build"; echo "$FAILED"; exit 1; fi
+    fi
     "$HERE/component/build.sh" "$PLATFORM" "$WORK"
     "$HERE/llvm/framework.sh" "$SRC" "$BUILD" "$PLATFORM" "$IOS_SYSTEM_FW" "$WORK/out"
     "$HERE/git/build.sh" "$PLATFORM" "$IOS_SYSTEM_FW" "$WORK/out"
@@ -41,7 +50,9 @@ for PLATFORM in iphoneos iphonesimulator; do
     "$HERE/devicehub/build.sh" "$PLATFORM" "$WORK"
 done
 for PLATFORM in iphoneos iphonesimulator macosx; do "$HERE/llama/build.sh" "$PLATFORM" "$WORK"; done
-"$HERE/llvm/data.sh" "$WORK/build-iphoneos" "$WORK/out"
+# compiler-rt's builtins for iOS apps, built by Xcode's clang.
+"$HERE/llvm/rt-ios.sh" "$SRC" "$WORK/build-rt-ios" "$(dirname "$(xcrun -f clang)")"
+"$HERE/llvm/data.sh" "$WORK/build-iphoneos" "$WORK/out" "" "$WORK/build-rt-ios/lib/darwin"
 "$HERE/runtime/build.sh" "$WORK" "$DIST"
 
 for NAME in llvm git make sh llama DeviceHubFFI; do

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 int ios_system(const char *command);
@@ -75,6 +76,52 @@ int operator_sh_interrupts(const void *context) {
 
 int operator_sh_executable(const char *name) { return ios_executable(name); }
 
+/// The descriptors this file opened, each with the call that owns it. A command may close its input or output
+/// itself (grep's grep_close closes fileno(stdin)); the number can then be reused by anything in the app, including a
+/// descriptor the system guards (closing that one takes the app down) or another stage's copy. Copies are made and
+/// closed under one lock, and a stream is closed only while its number is still this call's copy of the same file.
+static pthread_mutex_t descriptors = PTHREAD_MUTEX_INITIALIZER;
+static const void *owners[4096];
+
+typedef struct {
+    FILE *file;
+    dev_t device;
+    ino_t inode;
+} owned_stream;
+
+static int own(owned_stream *stream, int descriptor, const char *mode, const void *owner) {
+    pthread_mutex_lock(&descriptors);
+    int copy = dup(descriptor);
+    struct stat info;
+    stream->file = NULL;
+    if (copy >= 0 && fstat(copy, &info) == 0 && (stream->file = fdopen(copy, mode))) {
+        stream->device = info.st_dev;
+        stream->inode = info.st_ino;
+        if (copy < (int)(sizeof owners / sizeof *owners)) owners[copy] = owner;
+    } else if (copy >= 0) {
+        close(copy);
+    }
+    pthread_mutex_unlock(&descriptors);
+    return stream->file != NULL;
+}
+
+static void release(owned_stream *stream, const void *owner) {
+    if (!stream->file) return;
+    pthread_mutex_lock(&descriptors);
+    int descriptor = fileno(stream->file);
+    struct stat info;
+    int mine = descriptor >= 0 && descriptor < (int)(sizeof owners / sizeof *owners) && owners[descriptor] == owner &&
+               fstat(descriptor, &info) == 0 && info.st_dev == stream->device && info.st_ino == stream->inode;
+    if (descriptor >= 0 && descriptor < (int)(sizeof owners / sizeof *owners) && owners[descriptor] == owner)
+        owners[descriptor] = NULL;
+    pthread_mutex_unlock(&descriptors);
+    // Still this call's descriptor: nothing else closes it, so it is closed (flushing, which may wait for the
+    // reader) outside the lock. Otherwise only the stream is freed: with no descriptor its flush writes nowhere.
+    if (!mine) stream->file->_file = -1;
+    fclose(stream->file);
+    stream->file = NULL;
+}
+
 /// Runs one command (`argv`, NULL-terminated) as ios_system would from a shell, in `directory` with these variables
 /// set for it, on copies of these descriptors, and returns its exit code. It is stopped when `*stop` becomes nonzero
 /// or the session's interrupt count is no longer `interrupts` (the count when the shell's line started).
@@ -92,15 +139,28 @@ int operator_sh_exec(char **argv, char **environment, const char *directory, int
     for (char **arg = argv; *arg; arg++) {
         end += sprintf(end, "%s\x1e%s\x1e", arg == argv ? "" : " ", *arg);
     }
-    FILE *in = fdopen(dup(input), "r"), *out = fdopen(dup(output), "w");
-    FILE *err = errors == output ? out : fdopen(dup(errors), "w");
+    static unsigned long calls;
+    const void *owner = (const void *)__atomic_add_fetch(&calls, 1, __ATOMIC_RELAXED);  // this call, never reused
+    owned_stream streams[6] = {{0}};
+    own(&streams[0], input, "r", owner);
+    own(&streams[1], output, "w", owner);
+    if (errors != output) own(&streams[2], errors, "w", owner);
+    FILE *in = streams[0].file, *out = streams[1].file;
+    FILE *err = errors == output ? out : streams[2].file;
     // The session's streams (what commands it starts get when their thread has none) are other FILEs on the same
     // descriptors: the stages of a pipeline share the session, and a command ending looks at the session's streams
     // (fileno locks them) while the next stage may hold its own input's lock, reading, until that command's output
     // closes (`… | tr … | sed …` hung so).
-    FILE *sessionIn = fdopen(dup(input), "r"), *sessionOut = fdopen(dup(output), "w");
-    FILE *sessionErr = errors == output ? sessionOut : fdopen(dup(errors), "w");
-    if (!in || !out || !err || !sessionIn || !sessionOut || !sessionErr) { free(line); return 126; }
+    own(&streams[3], input, "r", owner);
+    own(&streams[4], output, "w", owner);
+    if (errors != output) own(&streams[5], errors, "w", owner);
+    FILE *sessionIn = streams[3].file, *sessionOut = streams[4].file;
+    FILE *sessionErr = errors == output ? sessionOut : streams[5].file;
+    if (!in || !out || !err || !sessionIn || !sessionOut || !sessionErr) {
+        for (int i = 0; i < 6; i++) release(&streams[i], owner);
+        free(line);
+        return 126;
+    }
     // The stages of a pipeline start at the same time, on threads of their own; ios_system's session (its streams,
     // directory, current pid) is shared, so one command starts at a time.
     static pthread_mutex_t starting = PTHREAD_MUTEX_INITIALIZER;
@@ -159,12 +219,7 @@ int operator_sh_exec(char **argv, char **environment, const char *directory, int
     // ios_system closes a command's streams only for pipes it parsed itself: these copies are the shell's to close
     // (the end of input for whatever reads the other end of a pipe).
     int code = stopped ? 130 : ios_getCommandStatus();
-    fclose(in);
-    fclose(out);
-    if (err != out) fclose(err);
-    fclose(sessionIn);
-    fclose(sessionOut);
-    if (sessionErr != sessionOut) fclose(sessionErr);
+    for (int i = 0; i < 6; i++) release(&streams[i], owner);
     free(line);
     return code;
 }

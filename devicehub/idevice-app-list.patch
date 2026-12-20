@@ -1,0 +1,15 @@
+diff --git a/idevice/src/services/core_device/app_service.rs b/idevice/src/services/core_device/app_service.rs
+index 20c2c88..94dba90 100644
+--- a/idevice/src/services/core_device/app_service.rs
++++ b/idevice/src/services/core_device/app_service.rs
+@@ -152,6 +152,10 @@ impl<R: ReadWrite> AppServiceClient<R> {
+             "includeHiddenApps": hidden_apps,
+             "includeInternalApps": internal_apps,
+             "includeDefaultApps": default_apps,
++            // iOS 27 refuses the request without these ("Expected to find key ..."), as Xcode's CoreDevice sends them.
++            "requireContainerAccess": false,
++            "includeAppGroupIdentifiers": false,
++            "includeContainerPaths": false,
+         });
+         let res = self
+             .inner

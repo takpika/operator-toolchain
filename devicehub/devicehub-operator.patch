@@ -1,5 +1,210 @@
+diff --git a/Rust/Cargo.lock b/Rust/Cargo.lock
+index 9e0100f..23b66df 100644
+--- a/Rust/Cargo.lock
++++ b/Rust/Cargo.lock
+@@ -29,6 +29,18 @@ dependencies = [
+  "cpufeatures 0.2.17",
+ ]
+ 
++[[package]]
++name = "async-compression"
++version = "0.4.54"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0c31224bd2c09447484a1143f2fc1d871eb405789859c8e5470a3e7f95f40a18"
++dependencies = [
++ "compression-codecs",
++ "compression-core",
++ "futures-io",
++ "pin-project-lite",
++]
++
+ [[package]]
+ name = "async-stream"
+ version = "0.3.6"
+@@ -51,6 +63,21 @@ dependencies = [
+  "syn 2.0.119",
+ ]
+ 
++[[package]]
++name = "async_zip"
++version = "0.0.18"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0d8c50d65ce1b0e0cb65a785ff615f78860d7754290647d3b983208daa4f85e6"
++dependencies = [
++ "async-compression",
++ "crc32fast",
++ "futures-lite",
++ "pin-project",
++ "thiserror",
++ "tokio",
++ "tokio-util",
++]
++
+ [[package]]
+ name = "autocfg"
+ version = "1.5.1"
+@@ -171,6 +198,16 @@ dependencies = [
+  "zeroize",
+ ]
+ 
++[[package]]
++name = "chrono"
++version = "0.4.46"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
++dependencies = [
++ "num-traits",
++ "serde",
++]
++
+ [[package]]
+ name = "cipher"
+ version = "0.4.4"
+@@ -182,6 +219,22 @@ dependencies = [
+  "zeroize",
+ ]
+ 
++[[package]]
++name = "compression-codecs"
++version = "0.4.49"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f938fc0d88fbe2c8d6f0e1ba96ba1165d89ff698e98468cd019d92cff2ecd367"
++dependencies = [
++ "compression-core",
++ "flate2",
++]
++
++[[package]]
++name = "compression-core"
++version = "0.4.34"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "2ebdda89edc534bf8d5dd2857562633b6495557e5846552ade994b99ed13c36a"
++
+ [[package]]
+ name = "const-oid"
+ version = "0.9.6"
+@@ -329,6 +382,12 @@ version = "1.0.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
+ 
++[[package]]
++name = "fastrand"
++version = "2.5.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
++
+ [[package]]
+ name = "fiat-crypto"
+ version = "0.2.9"
+@@ -399,6 +458,19 @@ version = "0.3.33"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "4577ecaa3c4f96589d473f679a71b596316f6641bc350038b962a5daf0085d7a"
+ 
++[[package]]
++name = "futures-lite"
++version = "2.7.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "28aadd44bf60a243dd4f49b467a5ff30fee9e4dbaed326795d433ffa8a561730"
++dependencies = [
++ "fastrand",
++ "futures-core",
++ "futures-io",
++ "parking",
++ "pin-project-lite",
++]
++
+ [[package]]
+ name = "futures-macro"
+ version = "0.3.33"
+@@ -516,9 +588,12 @@ version = "0.1.65"
+ dependencies = [
+  "aes",
+  "async-stream",
++ "async_zip",
+  "base64 0.22.1",
++ "bytes",
+  "cbc",
+  "chacha20poly1305",
++ "chrono",
+  "ed25519-dalek",
+  "flate2",
+  "futures",
+@@ -777,6 +852,12 @@ version = "0.3.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
+ 
++[[package]]
++name = "parking"
++version = "2.2.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "f38d5652c16fde515bb1ecef450ab0f6a219d619a7274976324d5e377f7dceba"
++
+ [[package]]
+ name = "parking_lot"
+ version = "0.12.5"
+@@ -809,6 +890,26 @@ dependencies = [
+  "base64ct",
+ ]
+ 
++[[package]]
++name = "pin-project"
++version = "1.2.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "a6c2123f4708bbd422630a6dae7c03f678b1ce1f1c99e4c4b3beac69c8174cc9"
++dependencies = [
++ "pin-project-internal",
++]
++
++[[package]]
++name = "pin-project-internal"
++version = "1.2.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "358938fd6df944c1e44bb328b60fb275f13c804aac47ba26a1165d45a3f87756"
++dependencies = [
++ "proc-macro2",
++ "quote",
++ "syn 3.0.3",
++]
++
+ [[package]]
+ name = "pin-project-lite"
+ version = "0.2.17"
+@@ -1354,6 +1455,20 @@ dependencies = [
+  "tokio",
+ ]
+ 
++[[package]]
++name = "tokio-util"
++version = "0.7.20"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "e464cf451ba96ebfc6f9b6542f17ee8b8956e33f1e40d9690624e59d7a7f8a4b"
++dependencies = [
++ "bytes",
++ "futures-core",
++ "futures-io",
++ "futures-sink",
++ "pin-project-lite",
++ "tokio",
++]
++
+ [[package]]
+ name = "tracing"
+ version = "0.1.44"
+diff --git a/Rust/DeviceHubFFI/Cargo.toml b/Rust/DeviceHubFFI/Cargo.toml
+index 69c5a51..bc19acb 100644
+--- a/Rust/DeviceHubFFI/Cargo.toml
++++ b/Rust/DeviceHubFFI/Cargo.toml
+@@ -14,7 +14,7 @@ name = "device_hub_ffi"
+ [dependencies]
+ crc32fast = "1.5"
+ ed25519-dalek = { version = "2.2", features = ["zeroize"] }
+-idevice = { path = "../../Vendor/idevice/idevice", default-features = false, features = ["ring", "remote_pairing", "tunnel_tcp_stack", "display_stream", "mobile_image_mounter"] }
++idevice = { path = "../../Vendor/idevice/idevice", default-features = false, features = ["ring", "remote_pairing", "tunnel_tcp_stack", "display_stream", "mobile_image_mounter", "installation_proxy", "afc", "syslog_relay", "debug_proxy"] }
+ plist = "1.10"
+ serde = { version = "1.0", features = ["derive"] }
+ serde_json = "1.0"
 diff --git a/Rust/DeviceHubFFI/include/device_hub_ffi.h b/Rust/DeviceHubFFI/include/device_hub_ffi.h
-index 3bde721..1e670ec 100644
+index 3bde721..c67238f 100644
 --- a/Rust/DeviceHubFFI/include/device_hub_ffi.h
 +++ b/Rust/DeviceHubFFI/include/device_hub_ffi.h
 @@ -125,6 +125,8 @@ typedef uint64_t DhCapabilities;
@@ -11,16 +216,25 @@ index 3bde721..1e670ec 100644
  
  /** Minimum fail-closed capability set for Pairable Host onboarding. */
  #define DH_REQUIRED_CAPABILITIES_PAIRING                                      \
-@@ -214,6 +216,8 @@ typedef uint32_t DhRemoteOperation;
+@@ -209,11 +211,17 @@ typedef uint32_t DhEventKind;
+ #define DH_EVENT_VIDEO_DISCONTINUITY ((DhEventKind)17)
+ #define DH_EVENT_INPUT_READY ((DhEventKind)18)
+ #define DH_EVENT_DISPLAY_GEOMETRY ((DhEventKind)19)
++/* payload: UTF-8 output of a developer request (progress, a JSON result or log lines). */
++#define DH_EVENT_DEVELOPER_OUTPUT ((DhEventKind)20)
+ 
+ typedef uint32_t DhRemoteOperation;
  #define DH_REMOTE_OPERATION_SCREENSHOT ((DhRemoteOperation)1)
  #define DH_REMOTE_OPERATION_CONTROL_STREAM ((DhRemoteOperation)2)
  #define DH_REMOTE_OPERATION_PAIR_VERIFY ((DhRemoteOperation)3)
 +// Phone Probe: bounded PNG observation with authenticated tap input.
 +#define DH_REMOTE_OPERATION_SCREENSHOT_PROBE ((DhRemoteOperation)4)
++/* One developer request, UTF-8 JSON in video_negotiator_offer; output in DH_EVENT_DEVELOPER_OUTPUT events. */
++#define DH_REMOTE_OPERATION_DEVELOPER ((DhRemoteOperation)5)
  
  typedef uint32_t DhVideoNegotiationOutcome;
  #define DH_VIDEO_NEGOTIATION_SUCCEEDED ((DhVideoNegotiationOutcome)1)
-@@ -549,6 +553,20 @@ typedef struct DhTouchInput {
+@@ -549,6 +557,20 @@ typedef struct DhTouchInput {
    uint32_t reserved;
  } DhTouchInput;
  
@@ -41,7 +255,7 @@ index 3bde721..1e670ec 100644
  /** Generation-tagged HID Keyboard/Keypad transition. */
  typedef struct DhKeyboardInput {
    uint32_t struct_size;
-@@ -674,6 +692,11 @@ DH_NODISCARD
+@@ -674,6 +696,11 @@ DH_NODISCARD
  DhStatus dh_session_send_touch(DhSession *session, const DhTouchInput *input,
                                 DhError **out_error);
  
@@ -54,7 +268,7 @@ index 3bde721..1e670ec 100644
  DH_NODISCARD
  DhStatus dh_session_send_keyboard(DhSession *session,
 diff --git a/Rust/DeviceHubFFI/src/abi.rs b/Rust/DeviceHubFFI/src/abi.rs
-index 3ecebbc..11a2b7e 100644
+index 3ecebbc..a213927 100644
 --- a/Rust/DeviceHubFFI/src/abi.rs
 +++ b/Rust/DeviceHubFFI/src/abi.rs
 @@ -47,6 +47,8 @@ pub const DH_CAPABILITY_RELEASE_ALL_INPUT: u64 = 1 << 18;
@@ -76,16 +290,29 @@ index 3ecebbc..11a2b7e 100644
  
  /// Result status returned by every fallible ABI operation.
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-@@ -348,6 +351,8 @@ pub enum DhRemoteOperation {
+@@ -336,6 +339,8 @@ pub enum DhEventKind {
+     InputReady = 18,
+     /// `display_geometry` contains device-reported orientation and pixel geometry.
+     DisplayGeometry = 19,
++    /// `payload` is UTF-8 output of a developer request: progress, a JSON result or log lines.
++    DeveloperOutput = 20,
+ }
+ 
+ /// Operation selected by [`DhRemoteSessionConfig`].
+@@ -348,6 +353,12 @@ pub enum DhRemoteOperation {
      ControlStream = 2,
      /// Authenticate one discovered endpoint with Pair Verify and complete.
      PairVerify = 3,
 +    /// Phone Probe: bounded PNG observation with tap input, without video.
 +    ScreenshotProbe = 4,
++    /// One developer request (install, launch, apps, processes, kill, uninstall or logs), given as UTF-8 JSON in
++    /// `video_negotiator_offer`; its output arrives as [`DhEventKind::DeveloperOutput`] events, then the session
++    /// completes.
++    Developer = 5,
  }
  
  /// Result of configuring the caller-owned video receiver.
-@@ -711,6 +716,31 @@ pub struct DhRemoteSessionConfig {
+@@ -711,6 +722,31 @@ pub struct DhRemoteSessionConfig {
      pub media_callback_context: *mut c_void,
  }
  
@@ -165,7 +392,7 @@ index a136518..8bf0c37 100644
  ///
  /// # Safety
 diff --git a/Rust/DeviceHubFFI/src/model.rs b/Rust/DeviceHubFFI/src/model.rs
-index 5ccdd48..d0e4185 100644
+index 5ccdd48..771a95e 100644
 --- a/Rust/DeviceHubFFI/src/model.rs
 +++ b/Rust/DeviceHubFFI/src/model.rs
 @@ -14,7 +14,7 @@ use crate::abi::{
@@ -177,7 +404,7 @@ index 5ccdd48..d0e4185 100644
      DhValidatedRemoteService, DhVideoControlDatagram,
  };
  
-@@ -348,6 +348,7 @@ pub(crate) struct RemoteOperation {
+@@ -348,9 +348,142 @@ pub(crate) struct RemoteOperation {
  /// Copied operation-specific state for an authenticated remote session.
  #[derive(Clone, Debug)]
  pub(crate) enum RemoteMode {
@@ -185,7 +412,142 @@ index 5ccdd48..d0e4185 100644
      Screenshot,
      ControlStream,
      PairVerify,
-@@ -363,6 +364,18 @@ pub(crate) enum TouchIntent {
++    Developer(DeveloperRequest),
++}
++
++/// One developer request, as the app's `device` command sends it (UTF-8 JSON, tagged by `action`).
++#[derive(Clone, Debug, serde::Deserialize, PartialEq)]
++#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
++pub(crate) enum DeveloperRequest {
++    /// Installs (or upgrades) the .app folder or .ipa file at `path`, which the app can read.
++    Install { path: String },
++    /// Launches an installed app; `arguments` and `environment` go to its process.
++    Launch {
++        bundle_id: String,
++        #[serde(default)]
++        arguments: Vec<String>,
++        #[serde(default)]
++        environment: std::collections::BTreeMap<String, String>,
++        #[serde(default = "default_true")]
++        kill_existing: bool,
++        /// Starts it stopped, for a debugger to attach to.
++        #[serde(default)]
++        suspended: bool,
++    },
++    /// Lists the installed apps; `all` includes system apps.
++    Apps {
++        #[serde(default)]
++        all: bool,
++    },
++    /// Lists running processes.
++    Processes,
++    /// Sends `signal` (default SIGTERM) to `pid`.
++    Kill {
++        pid: u32,
++        #[serde(default = "default_signal")]
++        signal: u32,
++    },
++    /// Removes an installed app.
++    Uninstall { bundle_id: String },
++    /// Streams the device's log for `seconds` (at most an hour), only lines that contain `filter` if given.
++    Logs {
++        #[serde(default = "default_log_seconds")]
++        seconds: u32,
++        #[serde(default)]
++        filter: Option<String>,
++    },
++    /// Connects to the device's debugserver and relays one debugger's connection to it, from a TCP port on this
++    /// device's loopback (`port`, or one the system picks), reported once the debugserver is reached.
++    DebugProxy {
++        #[serde(default)]
++        port: u16,
++    },
++}
++
++#[cfg(test)]
++mod developer_request_tests {
++    use super::DeveloperRequest;
++
++    #[test]
++    fn reads_each_action_with_defaults() {
++        assert_eq!(
++            DeveloperRequest::parse(br#"{"action":"install","path":"/a/Hello.app"}"#).unwrap(),
++            DeveloperRequest::Install { path: "/a/Hello.app".into() }
++        );
++        let DeveloperRequest::Launch { kill_existing, arguments, .. } =
++            DeveloperRequest::parse(br#"{"action":"launch","bundle_id":"a.b"}"#).unwrap()
++        else {
++            panic!("not a launch");
++        };
++        assert!(kill_existing && arguments.is_empty());
++        assert_eq!(
++            DeveloperRequest::parse(br#"{"action":"kill","pid":42}"#).unwrap(),
++            DeveloperRequest::Kill { pid: 42, signal: 15 }
++        );
++        assert_eq!(
++            DeveloperRequest::parse(br#"{"action":"logs"}"#).unwrap(),
++            DeveloperRequest::Logs { seconds: 30, filter: None }
++        );
++        assert_eq!(DeveloperRequest::parse(br#"{"action":"processes"}"#).unwrap(), DeveloperRequest::Processes);
++        assert_eq!(
++            DeveloperRequest::parse(br#"{"action":"debug_proxy"}"#).unwrap(),
++            DeveloperRequest::DebugProxy { port: 0 }
++        );
++    }
++
++    #[test]
++    fn refuses_unknown_and_empty_requests() {
++        for bad in [
++            &br#"{"action":"format_disk"}"#[..],
++            br#"{"action":"install","path":""}"#,
++            br#"{"action":"launch","bundle_id":""}"#,
++            br#"{"action":"uninstall","bundle_id":""}"#,
++            br#"{"action":"logs","seconds":0}"#,
++            br#"{"action":"logs","seconds":3601}"#,
++            br#"{"action":"apps","extra":1}"#,
++            b"",
++            b"not json",
++        ] {
++            assert!(DeveloperRequest::parse(bad).is_err(), "{}", String::from_utf8_lossy(bad));
++        }
++    }
++}
++
++fn default_true() -> bool {
++    true
++}
++
++fn default_signal() -> u32 {
++    15
++}
++
++fn default_log_seconds() -> u32 {
++    30
++}
++
++const MAX_LOG_SECONDS: u32 = 3_600;
++
++impl DeveloperRequest {
++    fn parse(bytes: &[u8]) -> Result<Self, ValidationError> {
++        let request: Self = serde_json::from_slice(bytes)
++            .map_err(|_| ValidationError::new("Developer request is not valid JSON for a known action."))?;
++        match &request {
++            Self::Install { path } if path.is_empty() => {
++                Err(ValidationError::new("Developer install needs a path."))
++            }
++            Self::Launch { bundle_id, .. } | Self::Uninstall { bundle_id } if bundle_id.is_empty() => {
++                Err(ValidationError::new("Developer request needs a bundle identifier."))
++            }
++            Self::Logs { seconds, .. } if *seconds == 0 || *seconds > MAX_LOG_SECONDS => {
++                Err(ValidationError::new("Developer logs last 1 to 3600 seconds."))
++            }
++            _ => Ok(request),
++        }
++    }
+ }
+ 
+ /// Owned, validated single-contact touchscreen intent.
+@@ -363,6 +496,18 @@ pub(crate) enum TouchIntent {
      Tap { x: u16, y: u16 },
  }
  
@@ -204,7 +566,7 @@ index 5ccdd48..d0e4185 100644
  /// Owned, validated virtual-keyboard intent.
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
  pub(crate) enum KeyboardIntent {
-@@ -479,6 +492,14 @@ impl RemoteOperation {
+@@ -479,6 +624,14 @@ impl RemoteOperation {
              "Video negotiator offer is invalid.",
          )?;
          let mode = match raw.operation {
@@ -219,7 +581,17 @@ index 5ccdd48..d0e4185 100644
              value if value == crate::abi::DhRemoteOperation::Screenshot as u32 => {
                  if !offer.is_empty() {
                      return Err(ValidationError::new(
-@@ -518,6 +539,37 @@ impl RemoteOperation {
+@@ -503,6 +656,9 @@ impl RemoteOperation {
+                 }
+                 RemoteMode::PairVerify
+             }
++            value if value == crate::abi::DhRemoteOperation::Developer as u32 => {
++                RemoteMode::Developer(DeveloperRequest::parse(&offer)?)
++            }
+             _ => {
+                 return Err(ValidationError::new(
+                     "Remote session operation is unsupported.",
+@@ -518,6 +674,37 @@ impl RemoteOperation {
      }
  }
  
@@ -257,7 +629,7 @@ index 5ccdd48..d0e4185 100644
  impl TouchIntent {
      /// Copies and validates one generation-tagged touchscreen input.
      pub(crate) fn copy_from(raw: &DhTouchInput) -> Result<(DhGeneration, Self), ValidationError> {
-@@ -947,6 +999,16 @@ mod tests {
+@@ -947,6 +1134,16 @@ mod tests {
          );
      }
  
@@ -274,7 +646,7 @@ index 5ccdd48..d0e4185 100644
      fn matching_auth_tag() -> [u8; 6] {
          compute_auth_tag(&[2; 16], "2C59A560-57EB-48FA-8287-482A30ADE1A1")
      }
-@@ -1026,6 +1088,31 @@ mod tests {
+@@ -1026,6 +1223,31 @@ mod tests {
          unsafe { RemoteOperation::copy_from(&raw) }
      }
  
@@ -307,7 +679,7 @@ index 5ccdd48..d0e4185 100644
      fn touch_input_validates_atomic_tap_and_cancel_shape() {
          let generation = DhGeneration { high: 1, low: 2 };
 diff --git a/Rust/DeviceHubFFI/src/protocol.rs b/Rust/DeviceHubFFI/src/protocol.rs
-index 62f4d7c..c01fcd3 100644
+index 62f4d7c..9e885e7 100644
 --- a/Rust/DeviceHubFFI/src/protocol.rs
 +++ b/Rust/DeviceHubFFI/src/protocol.rs
 @@ -10,7 +10,8 @@ use std::{
@@ -315,16 +687,27 @@ index 62f4d7c..c01fcd3 100644
      IdeviceError, RsdService,
      core_device::{
 -        ButtonState, CallInfoBlob, DisplayServiceClient, HardwareButton, HevcAccessUnitAssembler,
-+        ButtonState, CallInfoBlob, DigitizerEdge, DigitizerEventType, DigitizerTarget,
++        AppServiceClient, ButtonState, CallInfoBlob, DigitizerEdge, DigitizerEventType, DigitizerTarget,
 +        DisplayServiceClient, HardwareButton, HevcAccessUnitAssembler,
          HevcDepacketizerEvent, HevcDiscontinuity, HevcPacketRejection, HidError, ImageFormat,
          IndigoHidClient, KeyboardServiceConfiguration, KeyboardUsage, Orientation,
          OrientationServiceClient, OrientationState, RotationDirection, RtpPacket,
-@@ -38,7 +39,7 @@ use crate::{
+@@ -25,7 +26,7 @@ use idevice::{
+         connect_tls_psk_tunnel_native, errors::RemotePairingError,
+     },
+     rsd::RsdHandshake,
+-    services::mobile_image_mounter::ImageMounter,
++    services::{debug_proxy::DebugProxyClient, mobile_image_mounter::ImageMounter, syslog_relay::SyslogRelayClient},
+     tcp,
+ };
+ use socket2::{Domain, Protocol, Socket, Type};
+@@ -37,8 +38,8 @@ use crate::{
+         DhOrientation, DhPairingCompletion, DhSessionState, DhVideoDiscontinuity,
      },
      model::{
-         KeyboardIntent, Operation, PairingOperation, PeerRecord, RemoteMode, RemoteOperation,
+-        KeyboardIntent, Operation, PairingOperation, PeerRecord, RemoteMode, RemoteOperation,
 -        RotationIntent, TouchIntent, ValidationError,
++        DeveloperRequest, KeyboardIntent, Operation, PairingOperation, PeerRecord, RemoteMode, RemoteOperation,
 +        RotationIntent, TouchIntent, TwoTouchIntent, TwoTouchPoints, ValidationError,
      },
      png::validate_png,
@@ -369,7 +752,319 @@ index 62f4d7c..c01fcd3 100644
          RemoteMode::Screenshot => {
              capture_screenshot(&readiness, &mut adapter, &mut handshake, &emitter).await?;
              stage(
-@@ -469,12 +480,19 @@ async fn capture_screenshot(
+@@ -441,6 +452,311 @@ async fn run_remote(
+         RemoteMode::PairVerify => {
+             unreachable!("Pair Verify-only sessions complete before tunnel creation")
+         }
++        RemoteMode::Developer(request) => {
++            run_developer(request, &mut adapter, &mut handshake, &emitter).await?;
++            stage(
++                CONNECT_TIMEOUT,
++                PublicFailure::new(
++                    "tunnel_shutdown_failed",
++                    "session_teardown",
++                    true,
++                    "Unable to close the userspace tunnel cleanly.",
++                ),
++                adapter.close(),
++            )
++            .await?;
++            emitter.phase(DhConnectionPhase::Ready, DhSessionState::Completed)
++        }
++    }
++}
++
++const DEVELOPER_TIMEOUT: Duration = Duration::from_secs(30);
++const INSTALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
++/// Log lines sent together, at most this often.
++const LOG_BATCH_INTERVAL: Duration = Duration::from_millis(200);
++
++/// Reports what went wrong to the developer (the public failure only names the stage), then fails.
++fn developer_failure(
++    emitter: &EventEmitter,
++    failure: PublicFailure,
++    detail: impl std::fmt::Display,
++) -> PublicFailure {
++    let _ = emitter.developer_output(format!("error: {detail}\n"));
++    failure
++}
++
++async fn developer_step<T, Work>(
++    emitter: &EventEmitter,
++    timeout: Duration,
++    failure: PublicFailure,
++    work: Work,
++) -> Result<T, PublicFailure>
++where
++    Work: Future<Output = Result<T, IdeviceError>>,
++{
++    match tokio::time::timeout(timeout, work).await {
++        Ok(Ok(value)) => Ok(value),
++        Ok(Err(error)) => Err(developer_failure(emitter, failure, format!("{error:?}"))),
++        Err(_) => Err(developer_failure(emitter, failure, "timed out")),
++    }
++}
++
++fn developer_json(emitter: &EventEmitter, value: serde_json::Value) -> Result<(), PublicFailure> {
++    let mut text = serde_json::to_string_pretty(&value).unwrap_or_default();
++    text.push('\n');
++    emitter.developer_output(text)
++}
++
++/// Runs one developer request over the authenticated tunnel: installation_proxy (through AFC's staging folder) for
++/// installs, CoreDevice's app service for apps and processes, and syslog_relay for logs.
++async fn run_developer(
++    request: DeveloperRequest,
++    adapter: &mut tcp::handle::AdapterHandle,
++    handshake: &mut RsdHandshake,
++    emitter: &EventEmitter,
++) -> Result<(), PublicFailure> {
++    const APP_SERVICE_FAILED: PublicFailure = PublicFailure::new(
++        "app_service_failed",
++        "developer_app_service",
++        true,
++        "CoreDevice's app service refused the request.",
++    );
++    match request {
++        DeveloperRequest::Install { path } => {
++            let progress = emitter.clone();
++            developer_step(
++                emitter,
++                INSTALL_TIMEOUT,
++                PublicFailure::new(
++                    "install_failed",
++                    "developer_install",
++                    false,
++                    "The device did not install the app.",
++                ),
++                idevice::utils::installation::install_package_with_callback_rsd(
++                    adapter,
++                    handshake,
++                    &path,
++                    None,
++                    |(percent, emitter): (u64, EventEmitter)| async move {
++                        let _ = emitter.developer_output(format!("installing: {percent}%\n"));
++                    },
++                    progress,
++                ),
++            )
++            .await?;
++            emitter.developer_output(format!("installed {path}\n"))
++        }
++        DeveloperRequest::Launch {
++            bundle_id,
++            arguments,
++            environment,
++            kill_existing,
++            suspended,
++        } => {
++            let mut apps = developer_step(
++                emitter,
++                DEVELOPER_TIMEOUT,
++                APP_SERVICE_FAILED,
++                AppServiceClient::connect_rsd(adapter, handshake),
++            )
++            .await?;
++            let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
++            let environment = (!environment.is_empty()).then(|| {
++                environment
++                    .into_iter()
++                    .map(|(key, value)| (key, plist::Value::String(value)))
++                    .collect::<plist::Dictionary>()
++            });
++            let launched = developer_step(
++                emitter,
++                DEVELOPER_TIMEOUT,
++                APP_SERVICE_FAILED,
++                apps.launch_application(
++                    bundle_id.clone(),
++                    &arguments,
++                    kill_existing,
++                    suspended,
++                    environment,
++                    None,
++                    None,
++                ),
++            )
++            .await?;
++            developer_json(
++                emitter,
++                serde_json::json!({ "bundle_id": bundle_id, "pid": launched.pid }),
++            )
++        }
++        DeveloperRequest::Apps { all } => {
++            let mut apps = developer_step(
++                emitter,
++                DEVELOPER_TIMEOUT,
++                APP_SERVICE_FAILED,
++                AppServiceClient::connect_rsd(adapter, handshake),
++            )
++            .await?;
++            let list = developer_step(
++                emitter,
++                DEVELOPER_TIMEOUT,
++                APP_SERVICE_FAILED,
++                apps.list_apps(true, true, all, all, all),
++            )
++            .await?;
++            let list: Vec<serde_json::Value> = list
++                .iter()
++                .map(|app| {
++                    serde_json::json!({
++                        "bundle_id": app.bundle_identifier,
++                        "name": app.name,
++                        "version": app.version,
++                        "developer": app.is_developer_app,
++                        "removable": app.is_removable,
++                        "path": app.path,
++                    })
++                })
++                .collect();
++            developer_json(emitter, serde_json::Value::Array(list))
++        }
++        DeveloperRequest::Processes => {
++            let mut apps = developer_step(
++                emitter,
++                DEVELOPER_TIMEOUT,
++                APP_SERVICE_FAILED,
++                AppServiceClient::connect_rsd(adapter, handshake),
++            )
++            .await?;
++            let list = developer_step(
++                emitter,
++                DEVELOPER_TIMEOUT,
++                APP_SERVICE_FAILED,
++                apps.list_processes(),
++            )
++            .await?;
++            let list: Vec<serde_json::Value> = list
++                .iter()
++                .map(|process| {
++                    serde_json::json!({
++                        "pid": process.pid,
++                        "path": process.executable_url.as_ref().map(|url| url.relative.clone()),
++                    })
++                })
++                .collect();
++            developer_json(emitter, serde_json::Value::Array(list))
++        }
++        DeveloperRequest::Kill { pid, signal } => {
++            let mut apps = developer_step(
++                emitter,
++                DEVELOPER_TIMEOUT,
++                APP_SERVICE_FAILED,
++                AppServiceClient::connect_rsd(adapter, handshake),
++            )
++            .await?;
++            developer_step(
++                emitter,
++                DEVELOPER_TIMEOUT,
++                APP_SERVICE_FAILED,
++                apps.send_signal(pid, signal),
++            )
++            .await?;
++            emitter.developer_output(format!("sent signal {signal} to {pid}\n"))
++        }
++        DeveloperRequest::Uninstall { bundle_id } => {
++            let mut apps = developer_step(
++                emitter,
++                DEVELOPER_TIMEOUT,
++                APP_SERVICE_FAILED,
++                AppServiceClient::connect_rsd(adapter, handshake),
++            )
++            .await?;
++            developer_step(
++                emitter,
++                DEVELOPER_TIMEOUT,
++                APP_SERVICE_FAILED,
++                apps.uninstall_app(bundle_id.clone()),
++            )
++            .await?;
++            emitter.developer_output(format!("uninstalled {bundle_id}\n"))
++        }
++        DeveloperRequest::Logs { seconds, filter } => {
++            const LOGS_FAILED: PublicFailure = PublicFailure::new(
++                "logs_failed",
++                "developer_logs",
++                true,
++                "The device's log relay stopped.",
++            );
++            let mut relay = developer_step(
++                emitter,
++                DEVELOPER_TIMEOUT,
++                LOGS_FAILED,
++                SyslogRelayClient::connect_rsd(adapter, handshake),
++            )
++            .await?;
++            let end = tokio::time::Instant::now() + Duration::from_secs(u64::from(seconds));
++            let mut batch = String::new();
++            let mut flushed = tokio::time::Instant::now();
++            loop {
++                let line = match tokio::time::timeout_at(end, relay.next()).await {
++                    Err(_) => break,
++                    Ok(Err(error)) => {
++                        if !batch.is_empty() {
++                            emitter.developer_output(std::mem::take(&mut batch))?;
++                        }
++                        return Err(developer_failure(emitter, LOGS_FAILED, format!("{error:?}")));
++                    }
++                    Ok(Ok(line)) => line,
++                };
++                if filter.as_deref().is_some_and(|filter| !line.contains(filter)) {
++                    continue;
++                }
++                batch.push_str(line.trim_end_matches(['\0', '\n']));
++                batch.push('\n');
++                if flushed.elapsed() >= LOG_BATCH_INTERVAL || batch.len() >= 32 * 1024 {
++                    emitter.developer_output(std::mem::take(&mut batch))?;
++                    flushed = tokio::time::Instant::now();
++                }
++            }
++            if !batch.is_empty() {
++                emitter.developer_output(batch)?;
++            }
++            Ok(())
++        }
++        DeveloperRequest::DebugProxy { port } => {
++            const DEBUG_FAILED: PublicFailure = PublicFailure::new(
++                "debug_failed",
++                "developer_debug",
++                true,
++                "The device's debugserver could not be reached.",
++            );
++            /// How long the debugger has to connect.
++            const ACCEPT_TIMEOUT: Duration = Duration::from_secs(120);
++            let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
++                .await
++                .map_err(|error| developer_failure(emitter, DEBUG_FAILED, error))?;
++            let address = listener
++                .local_addr()
++                .map_err(|error| developer_failure(emitter, DEBUG_FAILED, error))?;
++            let proxy = developer_step(
++                emitter,
++                DEVELOPER_TIMEOUT,
++                DEBUG_FAILED,
++                DebugProxyClient::connect_rsd(adapter, handshake),
++            )
++            .await?;
++            emitter.developer_output(format!("debugserver: connect://{address}\n"))?;
++            let (mut debugger, _) = match tokio::time::timeout(ACCEPT_TIMEOUT, listener.accept()).await {
++                Ok(Ok(accepted)) => accepted,
++                Ok(Err(error)) => return Err(developer_failure(emitter, DEBUG_FAILED, error)),
++                Err(_) => return Err(developer_failure(emitter, DEBUG_FAILED, "no debugger connected")),
++            };
++            drop(listener);
++            let _ = debugger.set_nodelay(true);
++            let mut device = proxy.into_inner();
++            match tokio::io::copy_bidirectional(&mut debugger, &mut device).await {
++                Ok(_) => emitter.developer_output("debugger disconnected\n".to_string()),
++                Err(error) => emitter.developer_output(format!("debug connection ended: {error}\n")),
++            }
++        }
+     }
+ }
+ 
+@@ -469,12 +785,19 @@ async fn capture_screenshot(
      provider: &mut impl RsdProvider,
      handshake: &mut RsdHandshake,
      emitter: &EventEmitter,
@@ -390,7 +1085,7 @@ index 62f4d7c..c01fcd3 100644
      let screenshot = stage(
          SCREENSHOT_TIMEOUT,
          PublicFailure::new(
-@@ -494,7 +512,127 @@ async fn capture_screenshot(
+@@ -494,7 +817,127 @@ async fn capture_screenshot(
              "The target returned an invalid PNG screenshot.",
          )
      })?;
@@ -519,7 +1214,7 @@ index 62f4d7c..c01fcd3 100644
  }
  
  fn nonzero_video_ssrc(identifier: uuid::Uuid) -> u32 {
-@@ -737,7 +875,7 @@ async fn run_control_stream(
+@@ -737,7 +1180,7 @@ async fn run_control_stream(
                  let trace_label = input_trace_label(&command);
                  if let Err(failure) = handle_control_command(
                          command,
@@ -528,7 +1223,7 @@ index 62f4d7c..c01fcd3 100644
                          VIDEO_SENDER_PORT,
                          &mut universal_hid,
                          keyboard_service_id,
-@@ -770,6 +908,7 @@ fn input_trace_label(command: &ControlCommand) -> Option<String> {
+@@ -770,6 +1213,7 @@ fn input_trace_label(command: &ControlCommand) -> Option<String> {
      match command {
          ControlCommand::Touch(TouchIntent::Tap { .. }) => Some("touch_tap".into()),
          ControlCommand::Touch(_) => Some("touch_edge".into()),
@@ -536,7 +1231,7 @@ index 62f4d7c..c01fcd3 100644
          ControlCommand::Keyboard(KeyboardIntent::Tap { .. }) => Some("keyboard_tap".into()),
          ControlCommand::Keyboard(_) => Some("keyboard_edge".into()),
          ControlCommand::HardwareButton(intent) => Some(
-@@ -813,6 +952,8 @@ fn require_control_services(handshake: &RsdHandshake) -> Result<(), PublicFailur
+@@ -813,6 +1257,8 @@ fn require_control_services(handshake: &RsdHandshake) -> Result<(), PublicFailur
  #[derive(Default)]
  struct InputCleanupState {
      touch_active: bool,
@@ -545,7 +1240,7 @@ index 62f4d7c..c01fcd3 100644
      pressed_keys: BTreeMap<u16, u8>,
      pressed_buttons: Vec<HardwareButton>,
  }
-@@ -820,6 +961,7 @@ struct InputCleanupState {
+@@ -820,6 +1266,7 @@ struct InputCleanupState {
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
  enum InputReleaseAction {
      Touch,
@@ -553,7 +1248,7 @@ index 62f4d7c..c01fcd3 100644
      Keyboard,
      HardwareButton(HardwareButton),
  }
-@@ -830,6 +972,9 @@ impl InputCleanupState {
+@@ -830,6 +1277,9 @@ impl InputCleanupState {
          if self.touch_active {
              plan.push(InputReleaseAction::Touch);
          }
@@ -563,7 +1258,7 @@ index 62f4d7c..c01fcd3 100644
          if !self.pressed_keys.is_empty() {
              plan.push(InputReleaseAction::Keyboard);
          }
-@@ -846,6 +991,7 @@ impl InputCleanupState {
+@@ -846,6 +1296,7 @@ impl InputCleanupState {
      fn did_release(&mut self, action: InputReleaseAction) {
          match action {
              InputReleaseAction::Touch => self.touch_active = false,
@@ -571,7 +1266,7 @@ index 62f4d7c..c01fcd3 100644
              InputReleaseAction::Keyboard => self.pressed_keys.clear(),
              InputReleaseAction::HardwareButton(button) => {
                  if let Some(index) = self
-@@ -878,6 +1024,9 @@ impl InputReleaseSink for HidInputReleaseSink<'_> {
+@@ -878,6 +1329,9 @@ impl InputReleaseSink for HidInputReleaseSink<'_> {
                      .send_touch(TouchEvent::Cancel, None)
                      .await
              }
@@ -581,7 +1276,7 @@ index 62f4d7c..c01fcd3 100644
              InputReleaseAction::Keyboard => {
                  self.universal_hid
                      .cancel_keyboard(self.keyboard_service_id, None)
-@@ -1033,12 +1182,40 @@ async fn handle_keyboard_intent_with_sink(
+@@ -1033,12 +1487,40 @@ async fn handle_keyboard_intent_with_sink(
              if next.insert(usage, modifiers).is_some() {
                  return Err(invalid_keyboard_transition());
              }
@@ -623,7 +1318,7 @@ index 62f4d7c..c01fcd3 100644
                  .await
                  .map_err(|error| classify_hid_error(error, "keyboard_input"))?;
              cleanup.pressed_keys = previous;
-@@ -1118,6 +1295,24 @@ async fn handle_hardware_button_with_sink(
+@@ -1118,6 +1600,24 @@ async fn handle_hardware_button_with_sink(
      Ok(())
  }
  
@@ -648,7 +1343,7 @@ index 62f4d7c..c01fcd3 100644
  fn remove_last_button(buttons: &mut Vec<HardwareButton>, button: HardwareButton) {
      if let Some(index) = buttons.iter().rposition(|candidate| *candidate == button) {
          buttons.remove(index);
-@@ -1127,7 +1322,7 @@ fn remove_last_button(buttons: &mut Vec<HardwareButton>, button: HardwareButton)
+@@ -1127,7 +1627,7 @@ fn remove_last_button(buttons: &mut Vec<HardwareButton>, button: HardwareButton)
  #[allow(clippy::too_many_arguments)]
  async fn handle_control_command(
      command: ControlCommand,
@@ -657,7 +1352,7 @@ index 62f4d7c..c01fcd3 100644
      remote_video_port: u16,
      universal_hid: &mut UniversalHidServiceClient<Box<dyn idevice::ReadWrite>>,
      keyboard_service_id: u64,
-@@ -1137,6 +1332,7 @@ async fn handle_control_command(
+@@ -1137,6 +1637,7 @@ async fn handle_control_command(
  ) -> Result<(), PublicFailure> {
      match command {
          ControlCommand::VideoControlDatagram(datagram) => video_udp
@@ -665,7 +1360,7 @@ index 62f4d7c..c01fcd3 100644
              .send_to(remote_video_port, datagram.bytes)
              .await
              .map_err(|_| video_control_delivery_failed()),
-@@ -1182,6 +1378,33 @@ async fn handle_control_command(
+@@ -1182,6 +1683,33 @@ async fn handle_control_command(
              }
              Ok(())
          }
@@ -699,7 +1394,7 @@ index 62f4d7c..c01fcd3 100644
          ControlCommand::Keyboard(intent) => {
              let mut sink = HidKeyboardStateSink {
                  universal_hid,
-@@ -3525,13 +3748,31 @@ mod tests {
+@@ -3525,13 +4053,31 @@ mod tests {
          .unwrap();
          assert_eq!(
              keyboard.attempts,
@@ -732,7 +1427,7 @@ index 62f4d7c..c01fcd3 100644
          let mut failed_keyboard_cleanup = InputCleanupState::default();
          let mut failed_keyboard = MockKeyboardStateSink {
              fail_at: Some(2),
-@@ -3550,7 +3791,7 @@ mod tests {
+@@ -3550,7 +4096,7 @@ mod tests {
          assert_eq!(failure.code, "input_delivery_failed");
          assert_eq!(
              failed_keyboard.attempts,
@@ -741,7 +1436,7 @@ index 62f4d7c..c01fcd3 100644
          );
          assert_eq!(
              failed_keyboard_cleanup.pressed_keys,
-@@ -3627,6 +3868,7 @@ mod tests {
+@@ -3627,6 +4173,7 @@ mod tests {
          runtime.block_on(async {
              let mut cleanup = InputCleanupState {
                  touch_active: true,
@@ -749,7 +1444,7 @@ index 62f4d7c..c01fcd3 100644
                  pressed_keys: BTreeMap::from([(0x04, 0), (0x05, 0b0000_0010)]),
                  pressed_buttons: vec![HardwareButton::Home, HardwareButton::VolumeUp],
              };
-@@ -3643,12 +3885,14 @@ mod tests {
+@@ -3643,12 +4190,14 @@ mod tests {
                  sink.attempts,
                  vec![
                      InputReleaseAction::Touch,
@@ -765,7 +1460,7 @@ index 62f4d7c..c01fcd3 100644
                  cleanup.pressed_keys,
                  BTreeMap::from([(0x04, 0), (0x05, 0b0000_0010)])
 diff --git a/Rust/DeviceHubFFI/src/session.rs b/Rust/DeviceHubFFI/src/session.rs
-index 20420f8..cee4d1e 100644
+index 20420f8..457ee73 100644
 --- a/Rust/DeviceHubFFI/src/session.rs
 +++ b/Rust/DeviceHubFFI/src/session.rs
 @@ -27,7 +27,7 @@ use crate::{
@@ -777,7 +1472,15 @@ index 20420f8..cee4d1e 100644
      },
      png::PngDimensions,
  };
-@@ -182,6 +182,7 @@ pub(crate) enum ControlCommand {
+@@ -154,6 +154,7 @@ enum EventMessage {
+     },
+     InputReady,
+     DisplayGeometry(DhDisplayGeometry),
++    DeveloperOutput(Vec<u8>),
+     Completed,
+     Failed(Vec<u8>),
+     Cancelled,
+@@ -182,6 +183,7 @@ pub(crate) enum ControlCommand {
      VideoNegotiation,
      VideoControlDatagram(VideoControlDatagram),
      Touch(TouchIntent),
@@ -785,7 +1488,18 @@ index 20420f8..cee4d1e 100644
      Keyboard(KeyboardIntent),
      HardwareButton(HardwareButtonIntent),
      Rotate(RotationIntent),
-@@ -986,6 +987,15 @@ impl Session {
+@@ -331,6 +333,10 @@ impl EventEmitter {
+         self.send(EventMessage::InputReady)
+     }
+ 
++    pub(crate) fn developer_output(&self, text: impl Into<String>) -> Result<(), PublicFailure> {
++        self.send(EventMessage::DeveloperOutput(text.into().into_bytes()))
++    }
++
+     pub(crate) fn display_geometry(
+         &self,
+         geometry: DhDisplayGeometry,
+@@ -986,6 +992,15 @@ impl Session {
          self.enqueue_control(ControlCommand::Touch(intent), "touch_input")
      }
  
@@ -801,7 +1515,7 @@ index 20420f8..cee4d1e 100644
      pub(crate) fn send_keyboard(
          &self,
          generation: DhGeneration,
-@@ -1172,7 +1182,7 @@ fn run_worker(
+@@ -1172,7 +1187,7 @@ fn run_worker(
      let is_control_stream = matches!(
          &operation,
          Operation::Remote(operation)
@@ -810,6 +1524,22 @@ index 20420f8..cee4d1e 100644
      );
      let result = if is_control_stream {
          Some(runtime.block_on(crate::protocol::run(
+@@ -1361,6 +1376,15 @@ fn invoke_callback(
+             DhBytes::from_slice(bytes),
+             Some(*dimensions),
+         ),
++        EventMessage::DeveloperOutput(bytes) => (
++            DhEventKind::DeveloperOutput,
++            DhSessionState::Connected,
++            DhConnectionPhase::Ready,
++            0,
++            0,
++            DhBytes::from_slice(bytes),
++            None,
++        ),
+         EventMessage::InputReady => (
+             DhEventKind::InputReady,
+             DhSessionState::Connected,
 diff --git a/Rust/DeviceHubFFI/tests/ffi_lifecycle.rs b/Rust/DeviceHubFFI/tests/ffi_lifecycle.rs
 index b33f205..96af760 100644
 --- a/Rust/DeviceHubFFI/tests/ffi_lifecycle.rs
@@ -831,7 +1561,7 @@ index b33f205..96af760 100644
  
      // SAFETY: Both functions return process-lifetime NUL-terminated strings.
 diff --git a/Rust/DeviceHubFFI/tests/ffi_smoke.c b/Rust/DeviceHubFFI/tests/ffi_smoke.c
-index 92dc06d..6079803 100644
+index 92dc06d..1dc63a1 100644
 --- a/Rust/DeviceHubFFI/tests/ffi_smoke.c
 +++ b/Rust/DeviceHubFFI/tests/ffi_smoke.c
 @@ -27,6 +27,7 @@ _Static_assert(sizeof(DhPairingSessionConfig) == 88,
@@ -842,6 +1572,15 @@ index 92dc06d..6079803 100644
  _Static_assert(sizeof(DhKeyboardInput) == 32, "DhKeyboardInput ABI drift");
  _Static_assert(sizeof(DhHardwareButtonInput) == 40,
                 "DhHardwareButtonInput ABI drift");
+@@ -102,6 +103,8 @@ _Static_assert((DH_REQUIRED_CAPABILITIES_LIVE_CONTROL &
+ _Static_assert(DH_EVENT_PAIR_RECORD_PROVISIONAL == 5, "event ABI drift");
+ _Static_assert(DH_EVENT_SESSION_CANCELLED == 12, "event ABI drift");
+ _Static_assert(DH_EVENT_DISPLAY_GEOMETRY == 19, "event ABI drift");
++_Static_assert(DH_EVENT_DEVELOPER_OUTPUT == 20, "event ABI drift");
++_Static_assert(DH_REMOTE_OPERATION_DEVELOPER == 5, "operation ABI drift");
+ _Static_assert(DH_TOUCH_PHASE_TAP == 5, "touch ABI drift");
+ _Static_assert(DH_KEYBOARD_PHASE_TAP == 4, "keyboard ABI drift");
+ _Static_assert(DH_BUTTON_PHASE_TAP == 4, "button phase ABI drift");
 diff --git a/Rust/DeviceHubFFI/tests/header_contract.rs b/Rust/DeviceHubFFI/tests/header_contract.rs
 index 49d41c6..7adbe5b 100644
 --- a/Rust/DeviceHubFFI/tests/header_contract.rs

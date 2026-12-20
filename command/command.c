@@ -42,12 +42,22 @@ static FILE *copy(FILE *stream, const char *mode) {
 int operator_run_shell(const char *command, FILE *input, FILE *output, FILE *errors) {
     // ios_system takes the text between two record separators (0x1e) as one literal argument.
     if (strchr(command, '\x1e')) return 127;
-    size_t length = strlen(command) + sizeof("sh -c \x1e\x1e");
+    // Named operator-sh, not sh: ios_system closes some of the streams of a command named sh itself, not all (two
+    // descriptors stayed open a command; the app had 2048 open when a build of FFmpeg ended it). Under its own name it
+    // closes none, so these copies are closed below, as the shell does for each command (shell/exec.c).
+    size_t length = strlen(command) + sizeof("operator-sh -c \x1e\x1e");
     char *line = malloc(length);
     if (!line) return 127;
-    snprintf(line, length, "sh -c \x1e%s\x1e", command);
+    snprintf(line, length, "operator-sh -c \x1e%s\x1e", command);
     FILE *in = copy(input, "r"), *out = copy(output, "w");
     FILE *err = errors == output ? out : copy(errors, "w");
+    if (!in || !out || !err) {
+        if (in) fclose(in);
+        if (out) fclose(out);
+        if (err && err != out) fclose(err);
+        free(line);
+        return 127;
+    }
     FILE *savedIn = thread_stdin, *savedOut = thread_stdout, *savedErr = thread_stderr;
     // ios_system gives a command this thread's streams, and the session's to commands it starts.
     ios_setStreams(in, out, err);
@@ -63,6 +73,9 @@ int operator_run_shell(const char *command, FILE *input, FILE *output, FILE *err
     thread_stdin = savedIn;
     thread_stdout = savedOut;
     thread_stderr = savedErr;
+    fclose(in);
+    fclose(out);
+    if (err != out) fclose(err);
     free(line);
     return code;
 }

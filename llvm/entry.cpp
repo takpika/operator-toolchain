@@ -25,6 +25,7 @@ int clang_main(int, char **, const llvm::ToolContext &);
 int llvm_ar_main(int, char **, const llvm::ToolContext &);
 int llvm_nm_main(int, char **, const llvm::ToolContext &);
 LLD_HAS_DRIVER(wasm)
+LLD_HAS_DRIVER(macho)
 
 #ifdef OPERATOR_SWIFT
 // The Swift compiler, in the same framework on the same LLVM: its driver, frontend and other integrated tools.
@@ -48,6 +49,19 @@ int linkWasm(llvm::ArrayRef<const char *> Args) {
   return lld::lldMain(Args, llvm::outs(), llvm::errs(), {{lld::Wasm, &lld::wasm::link}}).retCode;
 }
 
+/// lld's Mach-O linker (ld64.lld), for iOS apps.
+int linkMachO(llvm::ArrayRef<const char *> Args) {
+  return lld::lldMain(Args, llvm::outs(), llvm::errs(), {{lld::Darwin, &lld::macho::link}}).retCode;
+}
+
+/// Whether a linker run is clang's for an Apple target: it passes ld64's options.
+bool isMachOLink(llvm::ArrayRef<llvm::StringRef> Args) {
+  for (llvm::StringRef Arg : Args)
+    if (Arg == "-platform_version" || Arg == "-arch" || Arg == "-syslibroot")
+      return true;
+  return false;
+}
+
 /// Programs clang starts: the linkers run here instead of in a new process.
 int runChild(llvm::StringRef Program, llvm::ArrayRef<llvm::StringRef> Args, std::string *ErrMsg) {
   llvm::StringRef Name = llvm::sys::path::filename(Program);
@@ -58,6 +72,15 @@ int runChild(llvm::StringRef Program, llvm::ArrayRef<llvm::StringRef> Args, std:
       Argv.push_back(Arg.c_str());
     llvm::errs().flush();
     return operator_component_ld_main(int(Argv.size()), Argv.data(), llvm::standardFD(2));
+  }
+  // clang runs `ld` for Apple targets (ld64's options), which is lld's Mach-O linker here.
+  if (Name == "ld64.lld" || (Name == "ld" && isMachOLink(Args))) {
+    std::vector<std::string> Storage(Args.begin(), Args.end());
+    Storage[0] = "ld64.lld";
+    std::vector<const char *> Argv;
+    for (const std::string &Arg : Storage)
+      Argv.push_back(Arg.c_str());
+    return linkMachO(Argv);
   }
   if (Name == "wasm-ld" || Name == "ld" || Name == "lld") {
     std::vector<std::string> Storage(Args.begin(), Args.end());
@@ -72,7 +95,8 @@ int runChild(llvm::StringRef Program, llvm::ArrayRef<llvm::StringRef> Args, std:
   if (Name == "clang" || Name == "clang++" || Name == "cc" || Name == "c++") {
     std::vector<std::string> Storage(Args.begin(), Args.end());
     Storage[0] = Name.str();
-    if (std::find(Storage.begin(), Storage.end(), "-shared") == Storage.end() &&
+    bool Apple = std::any_of(Storage.begin(), Storage.end(), [](const std::string &Arg) { return Arg.find("-apple-") != std::string::npos; });
+    if (!Apple && std::find(Storage.begin(), Storage.end(), "-shared") == Storage.end() &&
         std::find(Storage.begin(), Storage.end(), "-static") == Storage.end())
       Storage.insert(Storage.begin() + 1, "-static");
     std::vector<char *> Argv;
@@ -185,6 +209,18 @@ std::string home() {
   return Home ? Home : "";
 }
 
+/// The iOS SDK the user copied from Xcode for iOS apps: the first ~/.local/sdk/*.sdk (as `objc cheaders` finds it), or
+/// "" if there is none.
+std::string userSDK() {
+  std::error_code Error;
+  std::vector<std::string> Found;
+  for (llvm::sys::fs::directory_iterator I(home() + "/.local/sdk", Error), End; I != End && !Error; I.increment(Error))
+    if (llvm::StringRef(I->path()).ends_with(".sdk"))
+      Found.push_back(I->path());
+  std::sort(Found.begin(), Found.end());
+  return Found.empty() ? "" : Found.front();
+}
+
 /// Where clang-setup unpacks what the tools need at run time.
 std::string dataRoot() { return home() + "/.local/share/operator/clang/" CLANG_DATA_ID; }
 
@@ -207,6 +243,19 @@ std::vector<std::string> clangArguments(const std::string &Root, int Argc, char 
       std::vector<std::string> Args{Argv[0]};
       if (!hasOption(Argc, Argv, "-resource-dir"))
         Args.push_back("-resource-dir=" + Root + "/lib/clang/" CLANG_MAJOR);
+      // iOS apps, for installing: the SDK in ~/.local/sdk unless one is given, and calls to class methods as lld links
+      // them (clang would use the stubs of the ld64 it was built next to, which lld lacks).
+      if (strstr(Target, "apple")) {
+        std::string SDK = userSDK();
+        if (!hasOption(Argc, Argv, "-isysroot") && !hasOption(Argc, Argv, "--sysroot") && !getenv("SDKROOT") &&
+            !SDK.empty()) {
+          Args.push_back("-isysroot");
+          Args.push_back(SDK);
+        }
+        if (!hasOption(Argc, Argv, "-fobjc-msgsend-class-selector-stubs") &&
+            !hasOption(Argc, Argv, "-fno-objc-msgsend-class-selector-stubs"))
+          Args.push_back("-fno-objc-msgsend-class-selector-stubs");
+      }
       Args.insert(Args.end(), Argv + 1, Argv + Argc);
       return Args;
     }
@@ -340,13 +389,19 @@ __attribute__((visibility("default"))) int operator_swift_main(int Argc, char **
   // The name picks the tool, as for an executable: swiftc, swift (the driver) or swift-frontend.
   std::vector<std::string> Storage{llvm::sys::path::filename(Argv[0]).str()};
   Storage.insert(Storage.end(), Argv + 1, Argv + Argc);
+  // iOS apps (`-target arm64-apple-ios17.0`) use the SDK in ~/.local/sdk unless one is given; their link is lld's Mach-O linker (runChild), with compiler-rt's builtins for iOS from the same data.
+  bool Apple = false;
+  for (int I = 1; I + 1 < Argc; ++I)
+    if (!strcmp(Argv[I], "-target") && strstr(Argv[I + 1], "-apple-"))
+      Apple = true;
   if (!hasOption(Argc, Argv, "-target")) {
     Storage.push_back("-target");
     Storage.push_back("wasm32-unknown-wasip3");
   }
-  if (!hasOption(Argc, Argv, "-sdk")) {
+  std::string SDK = Apple ? userSDK() : Root + "/wasi-sysroot";
+  if (!hasOption(Argc, Argv, "-sdk") && !(Apple && getenv("SDKROOT")) && !SDK.empty()) {
     Storage.push_back("-sdk");
-    Storage.push_back(Root + "/wasi-sysroot");
+    Storage.push_back(SDK);
   }
   if (!hasOption(Argc, Argv, "-resource-dir")) {
     Storage.push_back("-resource-dir");
@@ -357,6 +412,16 @@ __attribute__((visibility("default"))) int operator_swift_main(int Argc, char **
     Args.push_back(Arg.c_str());
   Args.push_back(nullptr);
   return run([&] { return swift::mainEntry(int(Args.size() - 1), Args.data()); });
+}
+#endif
+
+#ifdef OPERATOR_LLDB
+int operator_lldb_driver_main(int Argc, const char **Argv);
+
+/// lldb, for the apps built here: it reaches the device's debugserver through the app (`lldb --device`, which
+/// connects it to the relay `device debugserver` opens). Its driver is patched to use the command's streams.
+__attribute__((visibility("default"))) int operator_lldb_main(int Argc, char **Argv) {
+  return run([&] { return operator_lldb_driver_main(Argc, const_cast<const char **>(Argv)); });
 }
 #endif
 
