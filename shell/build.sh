@@ -12,9 +12,17 @@ VERSION=3.12.0
 export GOPATH="$WORK/go" GOMODCACHE="$WORK/go/mod" GOFLAGS="-modcacherw -trimpath" GOTOOLCHAIN=local GOTELEMETRY=off
 OBJ="$WORK/obj-sh-$PLATFORM"
 rm -rf "$OBJ"; mkdir -p "$OBJ"
-(cd "$HERE" && go mod verify > /dev/null && GOOS=ios GOARCH=arm64 CGO_ENABLED=1 CC="$CC -target $TARGET -isysroot $SDK" \
+# The module as go.sum pins it, copied and patched (patch.py), and built in place of the original through a module
+# file of the build's own.
+(cd "$HERE" && go mod download mvdan.cc/sh/v3 && go mod verify > /dev/null)
+SHSRC="$WORK/sh-src"
+rm -rf "$SHSRC"; cp -R "$GOMODCACHE/mvdan.cc/sh/v3@v$VERSION" "$SHSRC"; chmod -R u+w "$SHSRC"
+python3 -I "$HERE/patch.py" "$SHSRC" > /dev/null
+cp "$HERE/go.mod" "$WORK/go-sh.mod"; cp "$HERE/go.sum" "$WORK/go-sh.sum"
+echo "replace mvdan.cc/sh/v3 => $SHSRC" >> "$WORK/go-sh.mod"
+(cd "$HERE" && GOOS=ios GOARCH=arm64 CGO_ENABLED=1 CC="$CC -target $TARGET -isysroot $SDK" \
     CGO_CFLAGS="-Os -fvisibility=hidden" CGO_LDFLAGS="-target $TARGET -isysroot $SDK" \
-    go build -buildmode=c-archive -ldflags="-s -w" -o "$OBJ/sh.a" .)
+    go build -modfile="$WORK/go-sh.mod" -buildmode=c-archive -ldflags="-s -w" -o "$OBJ/sh.a" .)
 # The license from the module go.sum checked.
 LINK_LIBRARIES="-Wl,-force_load,$OBJ/sh.a -framework CoreFoundation -lresolv" \
     framework sh operator_sh_main "$VERSION" "$GOMODCACHE/mvdan.cc/sh/v3@v$VERSION/LICENSE"

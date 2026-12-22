@@ -1,0 +1,49 @@
+--- a/idevice/src/remote_pairing/responder.rs	2026-12-19 01:30:54
++++ b/idevice/src/remote_pairing/responder.rs	2026-12-19 01:30:54
+@@ -147,6 +147,7 @@
+ /// ([`super::RpPairingSocket::new_device`]) and call [`Self::accept`].
+ pub struct PairableHost<R: super::RpPairingSocketProvider> {
+     inner: R,
++    pending_code: Option<Zeroizing<String>>,
+     host_info: PairableHostInfo,
+     /// Our own send-side sequence counter (the device maintains its own).
+     sequence_number: usize,
+@@ -156,10 +157,20 @@
+ }
+ 
+ impl<R: super::RpPairingSocketProvider> PairableHost<R> {
++    pub fn new_code() -> Zeroizing<String> {
++        Zeroizing::new(format!("{:06}", rand::rng().random_range(0..1_000_000)))
++    }
++
++    pub fn with_code(mut self, code: Zeroizing<String>) -> Self {
++        self.pending_code = Some(code);
++        self
++    }
++
+     pub fn new(inner: R, host_info: PairableHostInfo) -> Self {
+         Self {
+             inner,
+             host_info,
++            pending_code: None,
+             sequence_number: 0,
+             encryption_key: Zeroizing::new(Vec::new()),
+             paired_peer_device: None,
+@@ -316,7 +327,7 @@
+         let mut salt = [0u8; 16];
+         rand::rng().fill_bytes(&mut salt);
+ 
+-        let pin = format!("{:06}", rand::rng().random_range(0..1_000_000));
++        let pin = self.pending_code.take().unwrap_or_else(Self::new_code);
+         let verifier = srp_client.compute_verifier(SRP_USERNAME, pin.as_bytes(), &salt);
+ 
+         let (b_priv, b_pub) = loop {
+@@ -340,7 +351,7 @@
+         ];
+         m2.extend(chunk_tlv(Tt::PublicKey, &b_pub));
+         debug!("Sending pair-setup M2 (salt + B)");
+-        deliver_pin_before_m2(pin, pin_callback, || self.send_pairing_tlv(&m2)).await?;
++        deliver_pin_before_m2(pin.to_string(), pin_callback, || self.send_pairing_tlv(&m2)).await?;
+ 
+         // m3
+         debug!("Waiting for pair-setup M3");

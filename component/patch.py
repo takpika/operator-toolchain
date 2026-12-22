@@ -70,4 +70,18 @@ patch("src/lib.rs", """    fn run(&self, args: &[&OsString]) -> std::io::Result<
         Ok(ExitStatus::from_raw((code & 0xff) << 8))
     }""")
 patch("src/lib.rs", "use std::process::{Command, ExitStatus};", "use std::process::ExitStatus;")
+# An argument it doesn't know (`-Wl,--as-needed`, which configure scripts try) is an error returned to the caller,
+# rather than clap printing to the process's stderr and exiting (which in the app ended the command's thread
+# silently).
+patch("src/lib.rs", """            Err(_) => {
+                add_wasm_ld_options(ComponentLdArgs::command()).get_matches_from(component_ld_args);
+                unreachable!();
+            }""", """            Err(_) => {
+                let error = add_wasm_ld_options(ComponentLdArgs::command())
+                    .try_get_matches_from(component_ld_args)
+                    .err()
+                    .map(|e| e.render().to_string())
+                    .unwrap_or_else(|| "invalid arguments".to_string());
+                bail!("{}", error.trim_start_matches("error: ").trim_end())
+            }""")
 print("patched", root)

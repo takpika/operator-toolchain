@@ -1,0 +1,252 @@
+@__swiftmacro_5state1AV5count029_6E4FC164CB551B3E83E80F64FDC3F2B4LL5StatefMp_.swift
+------------------------------
+private var __count = SwiftUICore.State._makeStorage({
+        0
+    })
+
+@SwiftUICore._StatePropertyWrapperStorage(initialValue: "JHM1c3RhdGUxQVY1Y291bnQwMjlfNkU0RkMxNjRDQjU1MUIzRTgzRTgwRjY0RkRDM0YyQjRMTDVTdGF0ZWZNcF8yMF9pbml0aWFsU3RvcmVkVmFsdWVfZk11Xw==")
+private var _count: SwiftUICore.State<_>! = SwiftUICore._stateNil(of: {
+        SwiftUICore.State(initialValue: 0)
+    })
+
+@SwiftUICore._StateProjectedValue
+private var $count = SwiftUICore.State(initialValue: 0).projectedValue
+
+@SwiftUICore._StateInitialStoredValue("U3dpZnRVSUNvcmUuU3RhdGUuX21ha2VTdG9yYWdlKHsgMCB9KQ==")
+private static var $s5state1AV5count029_6E4FC164CB551B3E83E80F64FDC3F2B4LL5StatefMp_20_initialStoredValue_fMu_ = (SwiftUICore.State._makeStorage(initialValue: 0))
+------------------------------
+@__swiftmacro_5state1AV4name5StatefMp_.swift
+------------------------------
+private var _name = SwiftUICore.State<String>(initialValue: "x")
+
+@SwiftUICore._PropertyWrapperProjectedValue
+var $name = SwiftUICore.State<String>(initialValue: "x").projectedValue
+------------------------------
+@__swiftmacro_5state1AV5maybe5StatefMp_.swift
+------------------------------
+private var _maybe = SwiftUICore.State<Int?>(initialValue: nil)
+
+@SwiftUICore._PropertyWrapperProjectedValue
+var $maybe = SwiftUICore.State<Int?>(initialValue: nil).projectedValue
+------------------------------
+@__swiftmacro_5state1AV5later5StatefMp_.swift
+------------------------------
+private var _later: SwiftUICore.State<Double>
+
+var $later: SwiftUICore.Binding<Double> {
+    _later.projectedValue
+}
+------------------------------
+@__swiftmacro_5state1AV8explicit5StatefMp_.swift
+------------------------------
+private var _explicit = SwiftUICore.State<Int>(initialValue: 3)
+
+@SwiftUICore._PropertyWrapperProjectedValue
+var $explicit = SwiftUICore.State<Int>(initialValue: 3).projectedValue
+------------------------------
+@__swiftmacro_5state1AV5items029_6E4FC164CB551B3E83E80F64FDC3F2B4LL5StatefMp_.swift
+------------------------------
+private var __items = SwiftUICore.State._makeStorage(({
+            let value: [String] = []
+            return value
+        }))
+
+@SwiftUICore._StatePropertyWrapperStorage(initialValue: "JHM1c3RhdGUxQVY1aXRlbXMwMjlfNkU0RkMxNjRDQjU1MUIzRTgzRTgwRjY0RkRDM0YyQjRMTDVTdGF0ZWZNcF8yMF9pbml0aWFsU3RvcmVkVmFsdWVfZk11Xw==")
+private var _items: SwiftUICore.State<_>! = SwiftUICore._stateNil(of: {
+        SwiftUICore.State<[String]>(initialValue: [])
+    })
+
+@SwiftUICore._StateProjectedValue
+private var $items = SwiftUICore.State<[String]>(initialValue: []).projectedValue
+
+@SwiftUICore._StateInitialStoredValue("U3dpZnRVSUNvcmUuU3RhdGUuX21ha2VTdG9yYWdlKCh7IGxldCB2YWx1ZTogW1N0cmluZ10gPSBbXQpyZXR1cm4gdmFsdWUgfSkp")
+private static var $s5state1AV5items029_6E4FC164CB551B3E83E80F64FDC3F2B4LL5StatefMp_20_initialStoredValue_fMu_ = (SwiftUICore.State._makeStorage(initialValue: {
+            let x: [String] = []
+            return x
+        }()))
+------------------------------
+@__swiftmacro_5state1AV5count029_6E4FC164CB551B3E83E80F64FDC3F2B4LL5StatefMa_.swift
+------------------------------
+{
+    get {
+        __count.wrappedValue
+    }
+    nonmutating set {
+        __count.wrappedValue = newValue
+    }
+}
+------------------------------
+@__swiftmacro_5state1AV6_count029_6E4FC164CB551B3E83E80F64FDC3F2B4LL28_StatePropertyWrapperStoragefMa_.swift
+------------------------------
+{
+    @storageRestrictions(initializes: __count)
+    init(initialValue) {
+        if initialValue == nil {
+            __count = Self.$s5state1AV5count029_6E4FC164CB551B3E83E80F64FDC3F2B4LL5StatefMp_20_initialStoredValue_fMu_
+        } else {
+            __count = SwiftUICore.State._makeStorage(initialValue: initialValue.wrappedValue)
+        }
+    }
+    get {
+        SwiftUICore.State(initialValue: __count.wrappedValue)
+    }
+    set {
+        if newValue != nil {
+            __count = SwiftUICore.State._makeStorage(initialValue: newValue.wrappedValue)
+        }
+    }
+}
+------------------------------
+@__swiftmacro_5state1AV6$count029_6E4FC164CB551B3E83E80F64FDC3F2B4LL20_StateProjectedValuefMa_.swift
+------------------------------
+{
+    get {
+        __count.projectedValue
+    }
+}
+------------------------------
+@__swiftmacro_5state1AV91$s5state1AV5count029_6E4FC164CB551B3E83E80F64FDC3F2B4LL5StatefMp_20_initialStoredValue_fMu_02_6defghijkgM0LL013_StateInitialrS0fMa_.swift
+------------------------------
+{
+    get {
+        SwiftUICore.State._makeStorage({
+                0
+            })
+    }
+}
+------------------------------
+@__swiftmacro_5state1AV4name5StatefMa_.swift
+------------------------------
+{
+    @storageRestrictions(initializes: _name)
+    init(initialValue) {
+        _name = SwiftUICore.State(initialValue: initialValue)
+    }
+    get {
+        _name.wrappedValue
+    }
+    nonmutating set {
+        _name.wrappedValue = newValue
+    }
+}
+------------------------------
+@__swiftmacro_5state1AV5$name30_PropertyWrapperProjectedValuefMa_.swift
+------------------------------
+{
+    get {
+        _name.projectedValue
+    }
+}
+------------------------------
+@__swiftmacro_5state1AV5maybe5StatefMa_.swift
+------------------------------
+{
+    @storageRestrictions(initializes: _maybe)
+    init(initialValue) {
+        _maybe = SwiftUICore.State(initialValue: initialValue)
+    }
+    get {
+        _maybe.wrappedValue
+    }
+    nonmutating set {
+        _maybe.wrappedValue = newValue
+    }
+}
+------------------------------
+@__swiftmacro_5state1AV6$maybe30_PropertyWrapperProjectedValuefMa_.swift
+------------------------------
+{
+    get {
+        _maybe.projectedValue
+    }
+}
+------------------------------
+@__swiftmacro_5state1AV5later5StatefMa_.swift
+------------------------------
+{
+    @storageRestrictions(initializes: _later)
+    init(initialValue) {
+        _later = SwiftUICore.State(initialValue: initialValue)
+    }
+    get {
+        _later.wrappedValue
+    }
+    nonmutating set {
+        _later.wrappedValue = newValue
+    }
+}
+------------------------------
+@__swiftmacro_5state1AV8explicit5StatefMa_.swift
+------------------------------
+{
+    @storageRestrictions(initializes: _explicit)
+    init(initialValue) {
+        _explicit = SwiftUICore.State(initialValue: initialValue)
+    }
+    get {
+        _explicit.wrappedValue
+    }
+    nonmutating set {
+        _explicit.wrappedValue = newValue
+    }
+}
+------------------------------
+@__swiftmacro_5state1AV9$explicit30_PropertyWrapperProjectedValuefMa_.swift
+------------------------------
+{
+    get {
+        _explicit.projectedValue
+    }
+}
+------------------------------
+@__swiftmacro_5state1AV5items029_6E4FC164CB551B3E83E80F64FDC3F2B4LL5StatefMa_.swift
+------------------------------
+{
+    get {
+        __items.wrappedValue
+    }
+    nonmutating set {
+        __items.wrappedValue = newValue
+    }
+}
+------------------------------
+@__swiftmacro_5state1AV6_items029_6E4FC164CB551B3E83E80F64FDC3F2B4LL28_StatePropertyWrapperStoragefMa_.swift
+------------------------------
+{
+    @storageRestrictions(initializes: __items)
+    init(initialValue) {
+        if initialValue == nil {
+            __items = Self.$s5state1AV5items029_6E4FC164CB551B3E83E80F64FDC3F2B4LL5StatefMp_20_initialStoredValue_fMu_
+        } else {
+            __items = SwiftUICore.State._makeStorage(initialValue: initialValue.wrappedValue)
+        }
+    }
+    get {
+        SwiftUICore.State(initialValue: __items.wrappedValue)
+    }
+    set {
+        if newValue != nil {
+            __items = SwiftUICore.State._makeStorage(initialValue: newValue.wrappedValue)
+        }
+    }
+}
+------------------------------
+@__swiftmacro_5state1AV6$items029_6E4FC164CB551B3E83E80F64FDC3F2B4LL20_StateProjectedValuefMa_.swift
+------------------------------
+{
+    get {
+        __items.projectedValue
+    }
+}
+------------------------------
+@__swiftmacro_5state1AV91$s5state1AV5items029_6E4FC164CB551B3E83E80F64FDC3F2B4LL5StatefMp_20_initialStoredValue_fMu_02_6defghijkgM0LL013_StateInitialrS0fMa_.swift
+------------------------------
+{
+    get {
+        SwiftUICore.State._makeStorage(({
+                    let value: [String] = []
+                    return value
+                }))
+    }
+}
+------------------------------
