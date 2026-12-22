@@ -191,7 +191,7 @@ index 9e0100f..23b66df 100644
  name = "tracing"
  version = "0.1.44"
 diff --git a/Rust/DeviceHubFFI/Cargo.toml b/Rust/DeviceHubFFI/Cargo.toml
-index 69c5a51..bc19acb 100644
+index 69c5a51..6f766cf 100644
 --- a/Rust/DeviceHubFFI/Cargo.toml
 +++ b/Rust/DeviceHubFFI/Cargo.toml
 @@ -14,7 +14,7 @@ name = "device_hub_ffi"
@@ -199,7 +199,7 @@ index 69c5a51..bc19acb 100644
  crc32fast = "1.5"
  ed25519-dalek = { version = "2.2", features = ["zeroize"] }
 -idevice = { path = "../../Vendor/idevice/idevice", default-features = false, features = ["ring", "remote_pairing", "tunnel_tcp_stack", "display_stream", "mobile_image_mounter"] }
-+idevice = { path = "../../Vendor/idevice/idevice", default-features = false, features = ["ring", "remote_pairing", "tunnel_tcp_stack", "display_stream", "mobile_image_mounter", "installation_proxy", "afc", "syslog_relay", "debug_proxy"] }
++idevice = { path = "../../Vendor/idevice/idevice", default-features = false, features = ["ring", "remote_pairing", "tunnel_tcp_stack", "display_stream", "mobile_image_mounter", "installation_proxy", "afc", "syslog_relay", "debug_proxy", "crashreportcopymobile"] }
  plist = "1.10"
  serde = { version = "1.0", features = ["derive"] }
  serde_json = "1.0"
@@ -344,11 +344,178 @@ index 3ecebbc..a213927 100644
  /// Generation-tagged normalized touchscreen input.
  #[derive(Clone, Copy, Debug)]
  #[repr(C)]
+diff --git a/Rust/DeviceHubFFI/src/crash.rs b/Rust/DeviceHubFFI/src/crash.rs
+new file mode 100644
+index 0000000..4e249df
+--- /dev/null
++++ b/Rust/DeviceHubFFI/src/crash.rs
+@@ -0,0 +1,153 @@
++//! Crash reports (.ips) as the app's `device` command shows them: names picked from a folder listing, and a short
++//! text form of one report.
++
++use serde_json::Value;
++use std::fmt::Write;
++
++const MAX_FRAMES: usize = 40;
++
++/// Whether `name` is a report of its own (not a folder, nor a copy marked as sent to Apple).
++pub(crate) fn is_report(name: &str) -> bool {
++    name.ends_with(".ips")
++}
++
++/// The `YYYY-MM-DD-HHMMSS` in a report's name, by which reports sort.
++pub(crate) fn date(name: &str) -> Option<&str> {
++    const SHAPE: &[u8] = b"0000-00-00-000000";
++    let bytes = name.as_bytes();
++    (0..bytes.len().checked_sub(SHAPE.len() - 1)?).rev().find_map(|start| {
++        let part = &bytes[start..start + SHAPE.len()];
++        let fits = part.iter().zip(SHAPE).all(|(byte, shape)| match shape {
++            b'0' => byte.is_ascii_digit(),
++            _ => byte == shape,
++        });
++        if fits { name.get(start..start + SHAPE.len()) } else { None }
++    })
++}
++
++/// The newest `limit` reports whose names contain `filter`, newest first.
++pub(crate) fn select(names: Vec<String>, filter: Option<&str>, limit: usize) -> Vec<String> {
++    let mut names: Vec<String> = names
++        .into_iter()
++        .filter(|name| is_report(name) && filter.is_none_or(|filter| name.contains(filter)))
++        .collect();
++    names.sort_by(|a, b| date(b).cmp(&date(a)).then_with(|| a.cmp(b)));
++    names.truncate(limit);
++    names
++}
++
++fn text(value: &Value) -> String {
++    match value {
++        Value::String(text) => text.clone(),
++        Value::Null => String::new(),
++        other => other.to_string(),
++    }
++}
++
++fn frames(out: &mut String, frames: &Value, images: &Value) {
++    let Some(frames) = frames.as_array() else { return };
++    for (index, frame) in frames.iter().take(MAX_FRAMES).enumerate() {
++        let image = frame["imageIndex"].as_u64().and_then(|image| images.get(image as usize));
++        let name = image.and_then(|image| image["name"].as_str()).unwrap_or("???");
++        let offset = frame["imageOffset"].as_u64().unwrap_or(0);
++        let _ = write!(out, "{index:>3}  {name}  ");
++        match frame["symbol"].as_str() {
++            Some(symbol) => {
++                let _ = write!(out, "{symbol} + {}", frame["symbolLocation"].as_u64().unwrap_or(0));
++            }
++            None => {
++                let _ = write!(out, "+0x{offset:x}");
++            }
++        }
++        if let Some(file) = frame["sourceFile"].as_str() {
++            let _ = write!(out, " ({file}:{})", frame["sourceLine"].as_u64().unwrap_or(0));
++        }
++        out.push('\n');
++    }
++    if frames.len() > MAX_FRAMES {
++        let _ = writeln!(out, "     ... {} more frames", frames.len() - MAX_FRAMES);
++    }
++}
++
++/// What crashed, why, and the stack of the thread that did; `None` for a report of another shape (a memory or
++/// analytics report), which is shown whole.
++pub(crate) fn summary(report: &str) -> Option<String> {
++    let (header, body) = report.split_once('\n')?;
++    let header: Value = serde_json::from_str(header).ok()?;
++    let body: Value = serde_json::from_str(body).ok()?;
++    let threads = body["threads"].as_array()?;
++    let images = &body["usedImages"];
++    let mut out = String::new();
++    let mut line = |label: &str, value: String| {
++        if !value.is_empty() {
++            let _ = writeln!(out, "{label}: {value}");
++        }
++    };
++    line("process", format!("{} [{}]", text(&body["procName"]), text(&body["pid"])));
++    line("bundle", text(&header["bundleID"]));
++    line("version", format!("{} ({})", text(&header["app_version"]), text(&header["build_version"])));
++    line("time", text(&body["captureTime"]));
++    line("os", text(&header["os_version"]));
++    let exception = &body["exception"];
++    line("exception", ["type", "signal", "subtype", "message", "codes"].iter()
++        .map(|key| text(&exception[*key])).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", "));
++    let termination = &body["termination"];
++    line("termination", ["namespace", "code", "indicator", "reasons", "details"].iter()
++        .map(|key| text(&termination[*key])).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(", "));
++    if let Some(messages) = body["asi"].as_object() {
++        for (library, messages) in messages {
++            for message in messages.as_array().into_iter().flatten() {
++                line("message", format!("{library}: {}", text(message)));
++            }
++        }
++    }
++    if body["lastExceptionBacktrace"].is_array() {
++        out.push_str("\nlast exception backtrace:\n");
++        frames(&mut out, &body["lastExceptionBacktrace"], images);
++    }
++    let crashed = body["faultingThread"].as_u64().map(|index| index as usize)
++        .or_else(|| threads.iter().position(|thread| thread["triggered"].as_bool() == Some(true)));
++    if let Some((index, thread)) = crashed.and_then(|index| Some((index, threads.get(index)?))) {
++        let label = [text(&thread["name"]), text(&thread["queue"])].iter()
++            .filter(|part| !part.is_empty()).cloned().collect::<Vec<_>>().join(", ");
++        let _ = writeln!(out, "\nthread {index} crashed{}:", if label.is_empty() { label } else { format!(" ({label})") });
++        frames(&mut out, &thread["frames"], images);
++    }
++    Some(out)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn picks_the_newest_reports() {
++        let names = ["Counter-2026-12-21-101500.ips", "Retired", "Hello-2026-12-22-090000.ips",
++                     "Counter-2026-12-22-101500.0002.ips", "Counter-2026-12-20-101500.ips.synced", "odd.ips"];
++        let names: Vec<String> = names.iter().map(ToString::to_string).collect();
++        assert_eq!(select(names.clone(), None, 9), ["Counter-2026-12-22-101500.0002.ips", "Hello-2026-12-22-090000.ips",
++                                                    "Counter-2026-12-21-101500.ips", "odd.ips"]);
++        assert_eq!(select(names, Some("Counter"), 1), ["Counter-2026-12-22-101500.0002.ips"]);
++        assert_eq!(date("短い.ips"), None);
++        assert_eq!(date("日本語アプリ-2026-12-22-090000.ips"), Some("2026-12-22-090000"));
++    }
++
++    #[test]
++    fn sums_up_a_crash() {
++        let report = concat!(r#"{"bundleID":"a.b","app_version":"1.0","build_version":"1","os_version":"iPhone OS 27.2"}"#, "\n",
++            r#"{"procName":"Counter","pid":42,"captureTime":"2026-12-22 10:15:00","faultingThread":0,
++            "exception":{"type":"EXC_BREAKPOINT","signal":"SIGTRAP"},"termination":{"namespace":"SIGNAL","code":5},
++            "asi":{"libswiftCore.dylib":["Fatal error: Index out of range"]},
++            "threads":[{"triggered":true,"queue":"com.apple.main-thread","frames":[
++              {"imageIndex":0,"imageOffset":4096,"symbol":"tap()","symbolLocation":8,"sourceFile":"App.swift","sourceLine":7},
++              {"imageIndex":0,"imageOffset":255},{"imageIndex":9,"imageOffset":1}]}],
++            "usedImages":[{"name":"Counter"}]}"#);
++        let summary = summary(report).unwrap();
++        for part in ["process: Counter [42]", "exception: EXC_BREAKPOINT, SIGTRAP", "libswiftCore.dylib: Fatal error: Index out of range",
++                     "thread 0 crashed (com.apple.main-thread):", "Counter  tap() + 8 (App.swift:7)", "Counter  +0xff", "???  +0x1"] {
++            assert!(summary.contains(part), "{part}\n{summary}");
++        }
++        assert!(super::summary("{}\n{\"largestProcess\":\"x\"}").is_none());
++        assert!(super::summary("plain text").is_none());
++    }
++}
 diff --git a/Rust/DeviceHubFFI/src/lib.rs b/Rust/DeviceHubFFI/src/lib.rs
-index a136518..8bf0c37 100644
+index a136518..98c9614 100644
 --- a/Rust/DeviceHubFFI/src/lib.rs
 +++ b/Rust/DeviceHubFFI/src/lib.rs
-@@ -45,7 +45,8 @@ use std::{
+@@ -29,6 +29,7 @@
+ #![warn(missing_docs)]
+ 
+ mod abi;
++mod crash;
+ mod model;
+ mod png;
+ mod protocol;
+@@ -45,7 +46,8 @@ use std::{
  pub use abi::*;
  use model::{
      HardwareButtonIntent, KeyboardIntent, Operation, PairingOperation, ReleaseAllInputIntent,
@@ -358,7 +525,7 @@ index a136518..8bf0c37 100644
  };
  use serde::Serialize;
  use session::PublicFailure;
-@@ -496,6 +497,32 @@ pub unsafe extern "C" fn dh_session_send_touch(
+@@ -496,6 +498,32 @@ pub unsafe extern "C" fn dh_session_send_touch(
      })
  }
  
@@ -392,7 +559,7 @@ index a136518..8bf0c37 100644
  ///
  /// # Safety
 diff --git a/Rust/DeviceHubFFI/src/model.rs b/Rust/DeviceHubFFI/src/model.rs
-index 5ccdd48..771a95e 100644
+index 5ccdd48..859d738 100644
 --- a/Rust/DeviceHubFFI/src/model.rs
 +++ b/Rust/DeviceHubFFI/src/model.rs
 @@ -14,7 +14,7 @@ use crate::abi::{
@@ -404,7 +571,7 @@ index 5ccdd48..771a95e 100644
      DhValidatedRemoteService, DhVideoControlDatagram,
  };
  
-@@ -348,9 +348,142 @@ pub(crate) struct RemoteOperation {
+@@ -348,9 +348,158 @@ pub(crate) struct RemoteOperation {
  /// Copied operation-specific state for an authenticated remote session.
  #[derive(Clone, Debug)]
  pub(crate) enum RemoteMode {
@@ -456,6 +623,17 @@ index 5ccdd48..771a95e 100644
 +        #[serde(default)]
 +        filter: Option<String>,
 +    },
++    /// Lists the newest crash reports, only those whose names contain `filter` if given.
++    Crashes {
++        #[serde(default)]
++        filter: Option<String>,
++    },
++    /// Shows one crash report by its listed name: in short, or as the device wrote it when `raw`.
++    Crash {
++        name: String,
++        #[serde(default)]
++        raw: bool,
++    },
 +    /// Connects to the device's debugserver and relays one debugger's connection to it, from a TCP port on this
 +    /// device's loopback (`port`, or one the system picks), reported once the debugserver is reached.
 +    DebugProxy {
@@ -502,6 +680,8 @@ index 5ccdd48..771a95e 100644
 +            br#"{"action":"install","path":""}"#,
 +            br#"{"action":"launch","bundle_id":""}"#,
 +            br#"{"action":"uninstall","bundle_id":""}"#,
++            br#"{"action":"crash","name":""}"#,
++            br#"{"action":"crash","name":"../x.ips"}"#,
 +            br#"{"action":"logs","seconds":0}"#,
 +            br#"{"action":"logs","seconds":3601}"#,
 +            br#"{"action":"apps","extra":1}"#,
@@ -541,13 +721,16 @@ index 5ccdd48..771a95e 100644
 +            Self::Logs { seconds, .. } if *seconds == 0 || *seconds > MAX_LOG_SECONDS => {
 +                Err(ValidationError::new("Developer logs last 1 to 3600 seconds."))
 +            }
++            Self::Crash { name, .. } if name.is_empty() || name.split('/').any(|part| part == "..") => {
++                Err(ValidationError::new("Developer crash needs a report's name."))
++            }
 +            _ => Ok(request),
 +        }
 +    }
  }
  
  /// Owned, validated single-contact touchscreen intent.
-@@ -363,6 +496,18 @@ pub(crate) enum TouchIntent {
+@@ -363,6 +512,18 @@ pub(crate) enum TouchIntent {
      Tap { x: u16, y: u16 },
  }
  
@@ -566,7 +749,7 @@ index 5ccdd48..771a95e 100644
  /// Owned, validated virtual-keyboard intent.
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
  pub(crate) enum KeyboardIntent {
-@@ -479,6 +624,14 @@ impl RemoteOperation {
+@@ -479,6 +640,14 @@ impl RemoteOperation {
              "Video negotiator offer is invalid.",
          )?;
          let mode = match raw.operation {
@@ -581,7 +764,7 @@ index 5ccdd48..771a95e 100644
              value if value == crate::abi::DhRemoteOperation::Screenshot as u32 => {
                  if !offer.is_empty() {
                      return Err(ValidationError::new(
-@@ -503,6 +656,9 @@ impl RemoteOperation {
+@@ -503,6 +672,9 @@ impl RemoteOperation {
                  }
                  RemoteMode::PairVerify
              }
@@ -591,7 +774,7 @@ index 5ccdd48..771a95e 100644
              _ => {
                  return Err(ValidationError::new(
                      "Remote session operation is unsupported.",
-@@ -518,6 +674,37 @@ impl RemoteOperation {
+@@ -518,6 +690,37 @@ impl RemoteOperation {
      }
  }
  
@@ -629,7 +812,7 @@ index 5ccdd48..771a95e 100644
  impl TouchIntent {
      /// Copies and validates one generation-tagged touchscreen input.
      pub(crate) fn copy_from(raw: &DhTouchInput) -> Result<(DhGeneration, Self), ValidationError> {
-@@ -947,6 +1134,16 @@ mod tests {
+@@ -947,6 +1150,16 @@ mod tests {
          );
      }
  
@@ -646,7 +829,7 @@ index 5ccdd48..771a95e 100644
      fn matching_auth_tag() -> [u8; 6] {
          compute_auth_tag(&[2; 16], "2C59A560-57EB-48FA-8287-482A30ADE1A1")
      }
-@@ -1026,6 +1223,31 @@ mod tests {
+@@ -1026,6 +1239,31 @@ mod tests {
          unsafe { RemoteOperation::copy_from(&raw) }
      }
  
@@ -679,7 +862,7 @@ index 5ccdd48..771a95e 100644
      fn touch_input_validates_atomic_tap_and_cancel_shape() {
          let generation = DhGeneration { high: 1, low: 2 };
 diff --git a/Rust/DeviceHubFFI/src/protocol.rs b/Rust/DeviceHubFFI/src/protocol.rs
-index 62f4d7c..9e885e7 100644
+index 62f4d7c..d41b12b 100644
 --- a/Rust/DeviceHubFFI/src/protocol.rs
 +++ b/Rust/DeviceHubFFI/src/protocol.rs
 @@ -10,7 +10,8 @@ use std::{
@@ -697,7 +880,7 @@ index 62f4d7c..9e885e7 100644
      },
      rsd::RsdHandshake,
 -    services::mobile_image_mounter::ImageMounter,
-+    services::{debug_proxy::DebugProxyClient, mobile_image_mounter::ImageMounter, syslog_relay::SyslogRelayClient},
++    services::{crashreportcopymobile::CrashReportCopyMobileClient, debug_proxy::DebugProxyClient, mobile_image_mounter::ImageMounter, syslog_relay::SyslogRelayClient},
      tcp,
  };
  use socket2::{Domain, Protocol, Socket, Type};
@@ -739,7 +922,16 @@ index 62f4d7c..9e885e7 100644
      let pin_emitter = emitter.clone();
      let persist_gate = persistence.clone();
  
-@@ -402,6 +407,12 @@ async fn run_remote(
+@@ -328,6 +333,8 @@ async fn run_remote(
+         TcpStream::connect(tunnel_endpoint),
+     )
+     .await?;
++    // A finger's lift must not wait for the acknowledgment of its press.
++    let _ = tunnel_stream.set_nodelay(true);
+     let tunnel = stage(
+         TUNNEL_TIMEOUT,
+         PublicFailure::new(
+@@ -402,6 +409,12 @@ async fn run_remote(
      let readiness = verify_developer_readiness(&mut adapter, &mut handshake).await?;
  
      match operation.mode {
@@ -752,7 +944,7 @@ index 62f4d7c..9e885e7 100644
          RemoteMode::Screenshot => {
              capture_screenshot(&readiness, &mut adapter, &mut handshake, &emitter).await?;
              stage(
-@@ -441,6 +452,311 @@ async fn run_remote(
+@@ -441,6 +454,375 @@ async fn run_remote(
          RemoteMode::PairVerify => {
              unreachable!("Pair Verify-only sessions complete before tunnel creation")
          }
@@ -775,6 +967,13 @@ index 62f4d7c..9e885e7 100644
 +}
 +
 +const DEVELOPER_TIMEOUT: Duration = Duration::from_secs(30);
++const CRASH_MOVE_TIMEOUT: Duration = Duration::from_secs(10);
++const CRASHES_FAILED: PublicFailure = PublicFailure::new(
++    "crashes_failed",
++    "developer_crashes",
++    true,
++    "The device's crash reports could not be read.",
++);
 +const INSTALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 +/// Log lines sent together, at most this often.
 +const LOG_BATCH_INTERVAL: Duration = Duration::from_millis(200);
@@ -809,6 +1008,22 @@ index 62f4d7c..9e885e7 100644
 +    let mut text = serde_json::to_string_pretty(&value).unwrap_or_default();
 +    text.push('\n');
 +    emitter.developer_output(text)
++}
++
++/// Asks the device to move new crash reports into the folder that can be read; it answers "ping" when done.
++struct CrashReportMover;
++
++impl RsdService for CrashReportMover {
++    fn rsd_service_name() -> std::borrow::Cow<'static, str> {
++        "com.apple.crashreportmover.shim.remote".into()
++    }
++
++    async fn from_stream(stream: Box<dyn idevice::ReadWrite>) -> Result<Self, IdeviceError> {
++        let mut device = idevice::Idevice::new(stream, "");
++        device.rsd_checkin().await?;
++        device.read_raw(4).await?;
++        Ok(Self)
++    }
 +}
 +
 +/// Runs one developer request over the authenticated tunnel: installation_proxy (through AFC's staging folder) for
@@ -1025,6 +1240,47 @@ index 62f4d7c..9e885e7 100644
 +            }
 +            Ok(())
 +        }
++        DeveloperRequest::Crashes { filter } => {
++            const LISTED: usize = 50;
++            // Without this the newest report may be missing; the ones already there can be read all the same.
++            match tokio::time::timeout(CRASH_MOVE_TIMEOUT, CrashReportMover::connect_rsd(adapter, handshake)).await {
++                Ok(Ok(_)) => {}
++                _ => emitter.developer_output(
++                    "note: the device did not confirm collecting new reports; the newest may be missing\n".to_string())?,
++            }
++            let mut reports = developer_step(emitter, DEVELOPER_TIMEOUT, CRASHES_FAILED,
++                CrashReportCopyMobileClient::connect_rsd(adapter, handshake)).await?;
++            let mut names = developer_step(emitter, DEVELOPER_TIMEOUT, CRASHES_FAILED,
++                reports.afc_client.list_dir("/")).await?;
++            // Reports already sent to Apple; the folder is not always there.
++            if names.iter().any(|name| name == "Retired") {
++                let retired = developer_step(emitter, DEVELOPER_TIMEOUT, CRASHES_FAILED,
++                    reports.afc_client.list_dir("/Retired")).await?;
++                names.extend(retired.into_iter().map(|name| format!("Retired/{name}")));
++            }
++            let names = crate::crash::select(names, filter.as_deref(), LISTED);
++            if names.is_empty() {
++                return emitter.developer_output("no crash reports\n".to_string());
++            }
++            emitter.developer_output(names.join("\n") + "\n")
++        }
++        DeveloperRequest::Crash { name, raw } => {
++            let mut reports = developer_step(emitter, DEVELOPER_TIMEOUT, CRASHES_FAILED,
++                CrashReportCopyMobileClient::connect_rsd(adapter, handshake)).await?;
++            let report = developer_step(emitter, DEVELOPER_TIMEOUT, CRASHES_FAILED, reports.pull(name)).await?;
++            let report = String::from_utf8_lossy(&report).into_owned();
++            let short = if raw { None } else { crate::crash::summary(&report) };
++            let shown = short.unwrap_or(report);
++            // In pieces: one event holds a limited payload.
++            let mut rest = shown.as_str();
++            while !rest.is_empty() {
++                let mut end = rest.len().min(32 * 1024);
++                while !rest.is_char_boundary(end) { end -= 1; }
++                emitter.developer_output(rest[..end].to_string())?;
++                rest = &rest[end..];
++            }
++            Ok(())
++        }
 +        DeveloperRequest::DebugProxy { port } => {
 +            const DEBUG_FAILED: PublicFailure = PublicFailure::new(
 +                "debug_failed",
@@ -1064,7 +1320,7 @@ index 62f4d7c..9e885e7 100644
      }
  }
  
-@@ -469,12 +785,19 @@ async fn capture_screenshot(
+@@ -469,12 +851,27 @@ async fn capture_screenshot(
      provider: &mut impl RsdProvider,
      handshake: &mut RsdHandshake,
      emitter: &EventEmitter,
@@ -1082,20 +1338,83 @@ index 62f4d7c..9e885e7 100644
 +    screenshot_client: &mut ScreenCaptureServiceClient<Box<dyn idevice::ReadWrite>>,
 +    emitter: &EventEmitter,
 +) -> Result<crate::png::PngDimensions, PublicFailure> {
-     let screenshot = stage(
-         SCREENSHOT_TIMEOUT,
-         PublicFailure::new(
-@@ -494,7 +817,127 @@ async fn capture_screenshot(
-             "The target returned an invalid PNG screenshot.",
-         )
-     })?;
--    emitter.screenshot(screenshot, dimensions)
++    let (screenshot, dimensions) = read_png_frame(screenshot_client).await?;
 +    emitter.screenshot(screenshot, dimensions)?;
 +    Ok(dimensions)
 +}
 +
-+// Phone Probe: PNG capture and authenticated input share one owned session.
-+// The capture future is retained while input is serviced, never restarted by a tap.
++async fn read_png_frame(
++    screenshot_client: &mut ScreenCaptureServiceClient<Box<dyn idevice::ReadWrite>>,
++) -> Result<(Vec<u8>, crate::png::PngDimensions), PublicFailure> {
+     let screenshot = stage(
+         SCREENSHOT_TIMEOUT,
+         PublicFailure::new(
+@@ -494,7 +891,232 @@ async fn capture_screenshot(
+             "The target returned an invalid PNG screenshot.",
+         )
+     })?;
+-    emitter.screenshot(screenshot, dimensions)
++    Ok((screenshot, dimensions))
++}
++
++/// After a frame, how long to wait for input before the next one starts.
++const PNG_FRAME_PAUSE: Duration = Duration::from_millis(65);
++/// After an input, the same: the next key or tap of a series comes within this.
++const PNG_INPUT_LINGER: Duration = Duration::from_millis(120);
++/// The longest an input waits for the frame on its way.
++const PNG_INPUT_MAX_WAIT: Duration = Duration::from_secs(3);
++/// A finger left down this long no longer holds the frames back.
++const PNG_TOUCH_MAX_HOLD: Duration = Duration::from_secs(5);
++/// Between the taps of a double or triple tap.
++const PNG_TAP_GAP: Duration = Duration::from_millis(90);
++
++/// Inputs that wait for the frame on its way, then run as far apart as they were asked for.
++#[derive(Default)]
++struct PacedInputs {
++    queue: std::collections::VecDeque<(tokio::time::Instant, ControlCommand)>,
++    shift: Duration,
++}
++
++impl PacedInputs {
++    fn push(&mut self, command: ControlCommand) {
++        self.queue.push_back((tokio::time::Instant::now(), command));
++    }
++
++    /// The first input runs now; the others keep their distance from it.
++    fn begin(&mut self) {
++        self.shift = self.queue.front().map_or(Duration::ZERO, |(asked, _)| asked.elapsed());
++    }
++
++    fn due(&self) -> Option<tokio::time::Instant> {
++        self.queue.front().map(|(asked, _)| *asked + self.shift)
++    }
++
++    fn give_up_waiting(&self) -> Option<tokio::time::Instant> {
++        self.queue.front().map(|(asked, _)| *asked + PNG_INPUT_MAX_WAIT)
++    }
++}
++
++async fn sleep_until_some(deadline: Option<tokio::time::Instant>) {
++    match deadline {
++        Some(deadline) => tokio::time::sleep_until(deadline).await,
++        None => std::future::pending().await,
++    }
++}
++
++fn received_png_input(command: Option<ControlCommand>) -> Result<ControlCommand, PublicFailure> {
++    let command = command.ok_or_else(|| PublicFailure::new("control_channel_closed",
++        "png_input", false, "The input channel closed."))?;
++    // The PNG runtime admits touch, keyboard and cleanup only.
++    if !png_input_command_allowed(&command) {
++        return Err(PublicFailure::new("unsupported_probe_command",
++            "png_input", false, "This runtime accepts touch, keyboard and cleanup."));
++    }
++    Ok(command)
++}
++
++// Phone Probe: PNG capture and authenticated input share one owned session, and one link. A frame is megabytes: a
++// finger's lift behind it arrives hundreds of milliseconds after the press, and iOS sees a long press. So an input
++// waits for the frame on its way, and no frame starts until the finger is up.
 +async fn run_png_input_probe(
 +    readiness: &DeveloperReady,
 +    adapter: &mut tcp::handle::AdapterHandle,
@@ -1123,54 +1442,87 @@ index 62f4d7c..9e885e7 100644
 +    emitter.input_ready()?;
 +    let mut cleanup = InputCleanupState::default();
 +    let mut screen = open_screenshot_service(readiness, adapter, handshake).await?;
++    let mut reopen = false;
++    let mut last_tap: Option<tokio::time::Instant> = None;
 +    let result = 'probe: loop {
-+        let capture = async {
-+            // Reuse the service between frames. Reconnect if iOS closes it.
-+            let dimensions = match read_probe_frame(&mut screen, emitter).await {
-+                Ok(frame) => frame,
-+                Err(_) => {
-+                    screen = open_screenshot_service(readiness, adapter, handshake).await?;
-+                    read_probe_frame(&mut screen, emitter).await?
++        let mut inputs = PacedInputs::default();
++        let frame = {
++            let capture = async {
++                // Reuse the service between frames. Reconnect if iOS closes it.
++                if !std::mem::take(&mut reopen) {
++                    if let Ok(frame) = read_png_frame(&mut screen).await { return Ok(frame); }
 +                }
++                screen = open_screenshot_service(readiness, adapter, handshake).await?;
++                read_png_frame(&mut screen).await
 +            };
-+            let mut geometry = DhDisplayGeometry {
-+                pixel_width: dimensions.width, pixel_height: dimensions.height,
-+                orientation: DhOrientation::Unknown as u32,
-+                non_flat_orientation: DhOrientation::Unknown as u32,
-+                orientation_locked: 0, reserved: [0; 7],
-+            };
-+            // This portrait-only experiment rejects rotated frames in the app.
-+            update_geometry_orientation(&mut geometry, &initial_orientation)?;
-+            emitter.display_geometry(geometry)?;
-+            emitter.phase(DhConnectionPhase::Ready, DhSessionState::Connected)?;
-+            tokio::time::sleep(Duration::from_millis(65)).await;
-+            Ok::<(), PublicFailure>(())
++            tokio::pin!(capture);
++            loop {
++                tokio::select! {
++                    biased;
++                    _ = cancellation.changed() => break 'probe Ok(()),
++                    command = controls.receive() => match received_png_input(command) {
++                        Ok(command) => inputs.push(command),
++                        Err(failure) => break 'probe Err(failure),
++                    },
++                    outcome = &mut capture => match outcome {
++                        Ok(frame) => break Some(frame),
++                        Err(failure) => break 'probe Err(failure),
++                    },
++                    _ = sleep_until_some(inputs.give_up_waiting()) => break None,
++                }
++            }
 +        };
-+        tokio::pin!(capture);
++        match frame {
++            // A frame from before an input that already waits would pass for its result.
++            Some(_) if !inputs.queue.is_empty() => {}
++            Some((png, dimensions)) => {
++                let mut geometry = DhDisplayGeometry {
++                    pixel_width: dimensions.width, pixel_height: dimensions.height,
++                    orientation: DhOrientation::Unknown as u32,
++                    non_flat_orientation: DhOrientation::Unknown as u32,
++                    orientation_locked: 0, reserved: [0; 7],
++                };
++                // This portrait-only experiment rejects rotated frames in the app.
++                let emitted = emitter.screenshot(png, dimensions)
++                    .and_then(|()| update_geometry_orientation(&mut geometry, &initial_orientation))
++                    .and_then(|()| emitter.display_geometry(geometry))
++                    .and_then(|()| emitter.phase(DhConnectionPhase::Ready, DhSessionState::Connected));
++                if let Err(failure) = emitted { break 'probe Err(failure); }
++            }
++            // Given up halfway: its connection still holds the rest of the frame.
++            None => reopen = true,
++        }
++        inputs.begin();
++        let mut quiet_after = tokio::time::Instant::now() + PNG_FRAME_PAUSE;
 +        loop {
++            let due = inputs.due();
 +            tokio::select! {
 +                biased;
 +                _ = cancellation.changed() => break 'probe Ok(()),
-+                command = controls.receive() => {
-+                    let Some(command) = command else {
-+                        break 'probe Err(PublicFailure::new("control_channel_closed",
-+                            "png_input", false, "The input channel closed."));
-+                    };
-+                    // The PNG runtime admits touch, keyboard and cleanup only.
-+                    if !png_input_command_allowed(&command) {
-+                        break 'probe Err(PublicFailure::new("unsupported_probe_command",
-+                            "png_input", false, "This runtime accepts touch, keyboard and cleanup."));
++                command = controls.receive() => match received_png_input(command) {
++                    Ok(command) => {
++                        // Nothing waited: this one starts a new series.
++                        if inputs.queue.is_empty() && !cleanup.touching() { inputs.shift = Duration::ZERO; }
++                        inputs.push(command);
++                    }
++                    Err(failure) => break 'probe Err(failure),
++                },
++                _ = sleep_until_some(due) => {
++                    let Some((_, command)) = inputs.queue.pop_front() else { continue };
++                    let tap = matches!(command, ControlCommand::Touch(TouchIntent::Tap { .. }));
++                    if let (true, Some(last)) = (tap, last_tap) {
++                        tokio::time::sleep_until(last + PNG_TAP_GAP).await;
 +                    }
 +                    if let Err(failure) = handle_control_command(command, None, 0,
 +                        &mut universal_hid, keyboard_service_id, &mut indigo_hid,
 +                        &mut orientation, &mut cleanup).await {
 +                        break 'probe Err(failure);
 +                    }
++                    let now = tokio::time::Instant::now();
++                    if tap { last_tap = Some(now); }
++                    quiet_after = now + if cleanup.touching() { PNG_TOUCH_MAX_HOLD } else { PNG_INPUT_LINGER };
 +                }
-+                outcome = &mut capture => {
-+                    if let Err(failure) = outcome { break 'probe Err(failure); }
-+                    break;
-+                }
++                _ = tokio::time::sleep_until(quiet_after), if due.is_none() => break,
 +            }
 +        }
 +    };
@@ -1190,6 +1542,23 @@ index 62f4d7c..9e885e7 100644
 +#[cfg(test)]
 +mod png_input_tests {
 +    use super::*;
++    #[tokio::test]
++    async fn waiting_inputs_keep_their_distance() {
++        let mut inputs = PacedInputs::default();
++        let pressed = tokio::time::Instant::now() - Duration::from_millis(740);
++        // Asked for 40 ms apart, while the frame on its way took 700 ms more.
++        inputs.queue.push_back((pressed, ControlCommand::Touch(TouchIntent::Down { x: 1, y: 2 })));
++        inputs.queue.push_back((pressed + Duration::from_millis(40),
++                                ControlCommand::Touch(TouchIntent::Up { x: 1, y: 2 })));
++        inputs.begin();
++        let press = inputs.due().unwrap();
++        assert!(press >= pressed + Duration::from_millis(740));
++        inputs.queue.pop_front();
++        assert_eq!(inputs.due(), Some(press + Duration::from_millis(40)));
++        inputs.queue.pop_front();
++        assert_eq!(inputs.due(), None);
++    }
++
 +    #[test]
 +    fn admits_gestures_keyboard_cleanup_but_not_video() {
 +        for intent in [TouchIntent::Down { x: 1, y: 2 }, TouchIntent::Move { x: 2, y: 3 },
@@ -1214,7 +1583,7 @@ index 62f4d7c..9e885e7 100644
  }
  
  fn nonzero_video_ssrc(identifier: uuid::Uuid) -> u32 {
-@@ -737,7 +1180,7 @@ async fn run_control_stream(
+@@ -737,7 +1359,7 @@ async fn run_control_stream(
                  let trace_label = input_trace_label(&command);
                  if let Err(failure) = handle_control_command(
                          command,
@@ -1223,7 +1592,7 @@ index 62f4d7c..9e885e7 100644
                          VIDEO_SENDER_PORT,
                          &mut universal_hid,
                          keyboard_service_id,
-@@ -770,6 +1213,7 @@ fn input_trace_label(command: &ControlCommand) -> Option<String> {
+@@ -770,6 +1392,7 @@ fn input_trace_label(command: &ControlCommand) -> Option<String> {
      match command {
          ControlCommand::Touch(TouchIntent::Tap { .. }) => Some("touch_tap".into()),
          ControlCommand::Touch(_) => Some("touch_edge".into()),
@@ -1231,7 +1600,7 @@ index 62f4d7c..9e885e7 100644
          ControlCommand::Keyboard(KeyboardIntent::Tap { .. }) => Some("keyboard_tap".into()),
          ControlCommand::Keyboard(_) => Some("keyboard_edge".into()),
          ControlCommand::HardwareButton(intent) => Some(
-@@ -813,6 +1257,8 @@ fn require_control_services(handshake: &RsdHandshake) -> Result<(), PublicFailur
+@@ -813,6 +1436,8 @@ fn require_control_services(handshake: &RsdHandshake) -> Result<(), PublicFailur
  #[derive(Default)]
  struct InputCleanupState {
      touch_active: bool,
@@ -1240,7 +1609,7 @@ index 62f4d7c..9e885e7 100644
      pressed_keys: BTreeMap<u16, u8>,
      pressed_buttons: Vec<HardwareButton>,
  }
-@@ -820,6 +1266,7 @@ struct InputCleanupState {
+@@ -820,16 +1445,25 @@ struct InputCleanupState {
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
  enum InputReleaseAction {
      Touch,
@@ -1248,7 +1617,15 @@ index 62f4d7c..9e885e7 100644
      Keyboard,
      HardwareButton(HardwareButton),
  }
-@@ -830,6 +1277,9 @@ impl InputCleanupState {
+ 
+ impl InputCleanupState {
++    /// Whether a finger is on the screen.
++    fn touching(&self) -> bool {
++        self.touch_active || self.two_touch.is_some()
++    }
++
+     fn release_plan(&self) -> Vec<InputReleaseAction> {
+         let mut plan = Vec::with_capacity(2 + self.pressed_buttons.len());
          if self.touch_active {
              plan.push(InputReleaseAction::Touch);
          }
@@ -1258,7 +1635,7 @@ index 62f4d7c..9e885e7 100644
          if !self.pressed_keys.is_empty() {
              plan.push(InputReleaseAction::Keyboard);
          }
-@@ -846,6 +1296,7 @@ impl InputCleanupState {
+@@ -846,6 +1480,7 @@ impl InputCleanupState {
      fn did_release(&mut self, action: InputReleaseAction) {
          match action {
              InputReleaseAction::Touch => self.touch_active = false,
@@ -1266,7 +1643,7 @@ index 62f4d7c..9e885e7 100644
              InputReleaseAction::Keyboard => self.pressed_keys.clear(),
              InputReleaseAction::HardwareButton(button) => {
                  if let Some(index) = self
-@@ -878,6 +1329,9 @@ impl InputReleaseSink for HidInputReleaseSink<'_> {
+@@ -878,6 +1513,9 @@ impl InputReleaseSink for HidInputReleaseSink<'_> {
                      .send_touch(TouchEvent::Cancel, None)
                      .await
              }
@@ -1276,7 +1653,7 @@ index 62f4d7c..9e885e7 100644
              InputReleaseAction::Keyboard => {
                  self.universal_hid
                      .cancel_keyboard(self.keyboard_service_id, None)
-@@ -1033,12 +1487,40 @@ async fn handle_keyboard_intent_with_sink(
+@@ -1033,12 +1671,40 @@ async fn handle_keyboard_intent_with_sink(
              if next.insert(usage, modifiers).is_some() {
                  return Err(invalid_keyboard_transition());
              }
@@ -1318,7 +1695,7 @@ index 62f4d7c..9e885e7 100644
                  .await
                  .map_err(|error| classify_hid_error(error, "keyboard_input"))?;
              cleanup.pressed_keys = previous;
-@@ -1118,6 +1600,24 @@ async fn handle_hardware_button_with_sink(
+@@ -1118,6 +1784,24 @@ async fn handle_hardware_button_with_sink(
      Ok(())
  }
  
@@ -1343,7 +1720,7 @@ index 62f4d7c..9e885e7 100644
  fn remove_last_button(buttons: &mut Vec<HardwareButton>, button: HardwareButton) {
      if let Some(index) = buttons.iter().rposition(|candidate| *candidate == button) {
          buttons.remove(index);
-@@ -1127,7 +1627,7 @@ fn remove_last_button(buttons: &mut Vec<HardwareButton>, button: HardwareButton)
+@@ -1127,7 +1811,7 @@ fn remove_last_button(buttons: &mut Vec<HardwareButton>, button: HardwareButton)
  #[allow(clippy::too_many_arguments)]
  async fn handle_control_command(
      command: ControlCommand,
@@ -1352,7 +1729,7 @@ index 62f4d7c..9e885e7 100644
      remote_video_port: u16,
      universal_hid: &mut UniversalHidServiceClient<Box<dyn idevice::ReadWrite>>,
      keyboard_service_id: u64,
-@@ -1137,6 +1637,7 @@ async fn handle_control_command(
+@@ -1137,6 +1821,7 @@ async fn handle_control_command(
  ) -> Result<(), PublicFailure> {
      match command {
          ControlCommand::VideoControlDatagram(datagram) => video_udp
@@ -1360,7 +1737,7 @@ index 62f4d7c..9e885e7 100644
              .send_to(remote_video_port, datagram.bytes)
              .await
              .map_err(|_| video_control_delivery_failed()),
-@@ -1182,6 +1683,33 @@ async fn handle_control_command(
+@@ -1182,6 +1867,33 @@ async fn handle_control_command(
              }
              Ok(())
          }
@@ -1394,7 +1771,7 @@ index 62f4d7c..9e885e7 100644
          ControlCommand::Keyboard(intent) => {
              let mut sink = HidKeyboardStateSink {
                  universal_hid,
-@@ -3525,13 +4053,31 @@ mod tests {
+@@ -3525,13 +4237,31 @@ mod tests {
          .unwrap();
          assert_eq!(
              keyboard.attempts,
@@ -1427,7 +1804,7 @@ index 62f4d7c..9e885e7 100644
          let mut failed_keyboard_cleanup = InputCleanupState::default();
          let mut failed_keyboard = MockKeyboardStateSink {
              fail_at: Some(2),
-@@ -3550,7 +4096,7 @@ mod tests {
+@@ -3550,7 +4280,7 @@ mod tests {
          assert_eq!(failure.code, "input_delivery_failed");
          assert_eq!(
              failed_keyboard.attempts,
@@ -1436,7 +1813,7 @@ index 62f4d7c..9e885e7 100644
          );
          assert_eq!(
              failed_keyboard_cleanup.pressed_keys,
-@@ -3627,6 +4173,7 @@ mod tests {
+@@ -3627,6 +4357,7 @@ mod tests {
          runtime.block_on(async {
              let mut cleanup = InputCleanupState {
                  touch_active: true,
@@ -1444,7 +1821,7 @@ index 62f4d7c..9e885e7 100644
                  pressed_keys: BTreeMap::from([(0x04, 0), (0x05, 0b0000_0010)]),
                  pressed_buttons: vec![HardwareButton::Home, HardwareButton::VolumeUp],
              };
-@@ -3643,12 +4190,14 @@ mod tests {
+@@ -3643,12 +4374,14 @@ mod tests {
                  sink.attempts,
                  vec![
                      InputReleaseAction::Touch,
